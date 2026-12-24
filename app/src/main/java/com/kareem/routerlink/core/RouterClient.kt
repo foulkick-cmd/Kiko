@@ -13,7 +13,11 @@ class ApiException(message: String) : IOException(message)
  * engineering of newer Zyxel devices); plaintext login is used only if the key endpoint
  * returns 404. Only oid=cellwan_status is confirmed, and only for the NR5103E v1.
  */
-class RouterClient(private val transport: Transport, private val log: DebugLog) {
+class RouterClient(
+    private val transport: Transport,
+    private val log: DebugLog,
+    private val trust: CertStore? = null
+) {
     private var username = "admin"
     private var password = ""
     private var aesKey: ByteArray? = null
@@ -37,6 +41,12 @@ class RouterClient(private val transport: Transport, private val log: DebugLog) 
         val pem = json(keyReply.body)?.optString("RSAPublicKey").orEmpty()
         if (pem.isEmpty() && keyReply.status != 404) {
             throw ApiException("No RSA key from router (HTTP ${keyReply.status}). See Debug.")
+        }
+
+        if (!transport.secure) {
+            if (pem.isEmpty()) throw ApiException("No encryption key over HTTP, so the password was not sent.")
+            val known = trust?.rsaKey
+            if (known != null && known != pem.trim()) throw CertificateChangedException("login key")
         }
 
         val login = JSONObject()
@@ -71,6 +81,7 @@ class RouterClient(private val transport: Transport, private val log: DebugLog) 
         }
         if (reply.status !in 200..299) throw ApiException("Login failed: HTTP ${reply.status}. See Debug.")
         sessionKey = json(text)?.opt("sessionkey")?.toString().orEmpty()
+        if (pem.isNotEmpty()) trust?.rsaKey = pem.trim()
         loggedIn = true
     }
 

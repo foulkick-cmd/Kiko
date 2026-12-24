@@ -12,7 +12,7 @@ import java.security.KeyPairGenerator
 import javax.crypto.Cipher
 
 /** A stand-in router that decrypts the login the way the described protocol requires. */
-private class FakeRouter(private val password: String) : Transport {
+private class FakeRouter(private val password: String, override val secure: Boolean = true) : Transport {
     private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     private var aes = ByteArray(0)
     var expired = false
@@ -95,6 +95,21 @@ class CoreTest {
         assertTrue(runCatching { client.login("admin", "bad") }.exceptionOrNull() is AuthException)
         assertEquals(1, router.logins)
         assertFalse(client.loggedIn)
+    }
+
+    @Test
+    fun overHttpAChangedRouterKeyGetsNoPassword() {
+        val trust = object : CertStore {
+            override var fingerprint: String? = null
+            override var rsaKey: String? = null
+        }
+        val own = FakeRouter("secret", secure = false)
+        RouterClient(own, DebugLog(), trust).login("admin", "secret")
+        assertNotNull(trust.rsaKey)
+        val other = FakeRouter("secret", secure = false)
+        val error = runCatching { RouterClient(other, DebugLog(), trust).login("admin", "secret") }.exceptionOrNull()
+        assertTrue(error is CertificateChangedException)
+        assertEquals(0, other.logins)
     }
 
     @Test

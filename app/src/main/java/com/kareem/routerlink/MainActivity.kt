@@ -58,8 +58,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
         phone = Phone(this)
-        transport = RouterTransport(HOST, store, { phone.open(it) }) { log.add("Router certificate", it) }
-        client = RouterClient(transport, log)
+        transport = RouterTransport(HOST, store, { phone.open(it) }, { store.useHttp }) { log.add("Router certificate", it) }
+        client = RouterClient(transport, log, store)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -89,7 +89,8 @@ class MainActivity : Activity() {
         super.onStart()
         started = true
         val saved = store.password
-        if (saved != null) login(saved) else showLogin()
+        // Over HTTP, send the saved password by itself only to a router whose key is already known.
+        if (saved != null && (!store.useHttp || store.rsaKey != null)) login(saved) else showLogin()
     }
 
     override fun onStop() {
@@ -208,9 +209,30 @@ class MainActivity : Activity() {
         body.addView(button("Trust new router certificate") {
             confirm("Trust new certificate?", "Do this only on your own router's network. Your password is sent at the next login.") {
                 store.fingerprint = null
+                store.rsaKey = null
                 message("Certificate forgotten. Tap Connect.")
             }
         })
+        if (store.useHttp) {
+            body.addView(text("HTTP mode is on.", 14f, bold = true))
+            body.addView(button("Switch back to HTTPS") {
+                store.useHttp = false
+                message("")
+                showLogin()
+            })
+        } else {
+            body.addView(button("Use HTTP instead of HTTPS") {
+                confirm(
+                    "Use HTTP?",
+                    "Only if HTTPS fails, and only on your own Wi-Fi. The password is still encrypted with the router's key, " +
+                        "but the session is exposed to others on this network and the router's identity is not checked on the first login."
+                ) {
+                    store.useHttp = true
+                    message("")
+                    showLogin()
+                }
+            })
+        }
     }
 
     // ---- Monitor
@@ -288,7 +310,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, WebActivity::class.java))
         })
         body.addView(button("Open in phone browser") {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$HOST/")))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse((if (store.useHttp) "http://" else "https://") + "$HOST/")))
         })
         body.addView(text("If the in-app page stays blank, use the phone browser.", 13f))
         if (paths.isEmpty()) {

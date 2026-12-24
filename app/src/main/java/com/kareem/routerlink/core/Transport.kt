@@ -22,6 +22,9 @@ import javax.net.ssl.X509ExtendedTrustManager
 class HttpResult(val status: Int, val body: String)
 
 interface Transport {
+    /** False when requests go over plain HTTP. */
+    val secure: Boolean get() = true
+
     fun request(method: String, path: String, body: String? = null, headers: Map<String, String> = emptyMap()): HttpResult
     fun clearCookies()
 }
@@ -29,10 +32,15 @@ interface Transport {
 /** Remembers the router certificate seen at the first successful login. */
 interface CertStore {
     var fingerprint: String?
+
+    /** The router's login encryption key; protects the password when HTTP is used. */
+    var rsaKey: String?
 }
 
-class CertificateChangedException :
-    IOException("The router certificate changed. This may be another router, or the router was reset. Use \"Trust new router certificate\" only if you are on your own network.")
+class CertificateChangedException(what: String = "certificate") : IOException(
+    "The router $what changed. This may be another router, or the router was reset or restarted. " +
+        "Use \"Trust new router certificate\" only if you are on your own network."
+)
 
 /**
  * HTTPS to the router only. The self-signed certificate is accepted on these connections
@@ -45,6 +53,7 @@ class RouterTransport(
     private val host: String,
     private val certStore: CertStore,
     private val opener: (URL) -> URLConnection = { it.openConnection() },
+    private val useHttp: () -> Boolean = { false },
     private val onCertificate: (String) -> Unit = {}
 ) : Transport {
     private val cookies = LinkedHashMap<String, String>()
@@ -106,12 +115,14 @@ class RouterTransport(
         return out.toByteArray().decodeToString()
     }
 
+    override val secure get() = !useHttp()
+
     @Synchronized
     override fun clearCookies() = cookies.clear()
 
     @Synchronized
     override fun request(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult {
-        val conn = opener(URL("https://$host$path")) as HttpURLConnection
+        val conn = opener(URL((if (secure) "https://" else "http://") + host + path)) as HttpURLConnection
         if (conn is HttpsURLConnection) {
             conn.sslSocketFactory = socketFactory
             conn.hostnameVerifier = HostnameVerifier { name, _ -> name == host }

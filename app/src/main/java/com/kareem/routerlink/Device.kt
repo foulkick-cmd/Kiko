@@ -64,6 +64,19 @@ class Store(context: Context) : CertStore {
             prefs.edit().putString("certificate", value).apply()
         }
 
+    override var rsaKey: String?
+        get() = prefs.getString("rsaKey", null)
+        set(value) {
+            prefs.edit().putString("rsaKey", value).apply()
+        }
+
+    /** Chosen by the user when HTTPS does not work. */
+    var useHttp: Boolean
+        get() = prefs.getBoolean("useHttp", false)
+        set(value) {
+            prefs.edit().putBoolean("useHttp", value).apply()
+        }
+
     private companion object {
         const val ALIAS = "routerlink"
     }

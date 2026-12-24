@@ -41,7 +41,8 @@ class WebActivity : Activity() {
         super.onCreate(savedInstanceState)
         val phone = Phone(this)
         getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(phone.lan())
-        val pinned = Store(this).fingerprint
+        val store = Store(this)
+        val pinned = store.fingerprint
 
         web = WebView(this)
         web.settings.javaScriptEnabled = true
@@ -83,7 +84,7 @@ class WebActivity : Activity() {
         frame.fitsSystemWindows = true
         frame.addView(web)
         setContentView(frame)
-        web.loadUrl("https://$HOST/")
+        web.loadUrl((if (store.useHttp) "http://" else "https://") + "$HOST/")
     }
 
     @Deprecated("Deprecated in Java")

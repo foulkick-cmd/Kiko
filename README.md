@@ -9,6 +9,9 @@ Android app to monitor and control a Zyxel NR5103EV2 (firmware V1.00(ACIR.0)C0) 
 2. Install `RouterLink-<version>.apk` from Releases.
 3. Enter the router admin password. It is stored only on the phone, encrypted with an Android Keystore key.
 
+## If HTTPS fails
+**Use HTTP instead of HTTPS** on the login screen. It is never chosen automatically. The password stays encrypted with the router's key, which the app remembers after the first login; the session itself is not protected from others on the same network.
+
 ## Router log
 The **Log** tab opens the router's own web page inside the app. After you open the Log page there, the app tries to show the same log natively. Only request paths are recorded, never passwords or request bodies.
 
