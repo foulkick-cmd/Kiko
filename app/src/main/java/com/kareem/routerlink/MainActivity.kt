@@ -115,6 +115,7 @@ class MainActivity : Activity() {
             busy = true
             message(label)
         }
+        val from = screen
         worker.execute {
             val result = runCatching(work)
             ui.post {
@@ -124,6 +125,8 @@ class MainActivity : Activity() {
                     if (label.isNotEmpty()) message("")
                     done(it)
                 }.onFailure {
+                    // A background poll for a screen already left must not show an error on the new one.
+                    if (label.isEmpty() && from != screen) return@onFailure
                     fail(it)
                     failed()
                 }
@@ -182,6 +185,7 @@ class MainActivity : Activity() {
         tab = target
         screen++
         ui.removeCallbacks(poll)
+        message("")
         body.removeAllViews()
         scroll.scrollTo(0, 0)
         tabs.visibility = if (client.loggedIn) View.VISIBLE else View.GONE
@@ -433,6 +437,9 @@ class MainActivity : Activity() {
     private fun runChecks() {
         if (busy) return
         val current = screen
+        // Old results must not sit under a new error.
+        body.removeAllViews()
+        body.addView(button("Run checks") { runChecks() })
         task("Checking…", { Diagnosis.run(read(Fields.ALL_OIDS), phone.netTest()) }) { steps ->
             if (current != screen) return@task
             body.removeAllViews()

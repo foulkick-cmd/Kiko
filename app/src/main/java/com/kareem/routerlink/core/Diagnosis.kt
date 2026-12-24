@@ -41,7 +41,7 @@ object Diagnosis {
             "PIN" in s && ("REQUIRE" in s || "LOCK" in s || "NEED" in s) -> Step(t, State.PROBLEM, "The SIM is waiting for its PIN ($sim). Check the remaining attempts before entering it.", Fix.ENTER_PIN)
             listOf("ABSENT", "NOT_PRESENT", "NOT PRESENT", "NOT_INSERTED", "NOT INSERTED", "NO SIM", "NOSIM", "REMOVED").any { it in s } ->
                 Step(t, State.PROBLEM, "No SIM detected ($sim). Power off the router, reseat the SIM, then power on.", Fix.REBOOT)
-            listOf("READY", "AVAILABLE", "UP", "OK", "VALID").any { Regex("(^|[^A-Z])$it([^A-Z]|$)").containsMatchIn(s) } &&
+            listOf("READY", "RDY", "AVAILABLE", "UP", "OK", "VALID").any { Regex("(^|[^A-Z])$it([^A-Z]|$)").containsMatchIn(s) } &&
                 "NOT" !in s && "INVALID" !in s -> Step(t, State.OK, "SIM present and ready ($sim).")
             else -> Step(t, State.UNKNOWN, "Unrecognised SIM status: $sim")
         }
@@ -128,8 +128,8 @@ object Diagnosis {
         val locks = Planner.activeLocks(dump)
         return when {
             locks.isNotEmpty() -> Step(t, State.WARNING, locks.joinToString(". ") + ". A lock to an unavailable band or mode stops the connection.", Fix.REVERT)
-            Planner.locksReadable(dump) -> Step(t, State.OK, "No restriction detected.")
-            else -> Step(t, State.UNKNOWN, NOT_REPORTED)
+            Planner.locksReadable(dump) -> Step(t, State.OK, "Network mode is Auto and band selection is automatic.")
+            else -> Step(t, State.UNKNOWN, "Could not read both the network mode and the band selection. Check the router's Cellular Band page.")
         }
     }
 }

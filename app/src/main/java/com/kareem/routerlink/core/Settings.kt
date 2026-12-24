@@ -290,5 +290,7 @@ object Planner {
         return out
     }
 
-    fun locksReadable(dump: Dump) = dump.locate(Fields.BAND_OIDS, Fields.MODE + Fields.BAND_AUTO) != null
+    /** "No restriction" may only be claimed when both settings were actually read. */
+    fun locksReadable(dump: Dump) = dump.locate(Fields.BAND_OIDS, Fields.MODE) != null &&
+        dump.locate(Fields.BAND_OIDS, Fields.BAND_AUTO) != null
 }

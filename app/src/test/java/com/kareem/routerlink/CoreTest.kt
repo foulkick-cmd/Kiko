@@ -137,6 +137,17 @@ class CoreTest {
     }
 
     @Test
+    fun simReadyAndPartlyReadableLocks() {
+        val d = dump(
+            "cellwan_status" to """{"USIM_Status":"DEVST_SIM_RDY"}""",
+            "cellwan_band" to """{"INTF_Preferred_Access_Technology":"Auto"}"""
+        )
+        val steps = Diagnosis.run(d, NetTest(null, null))
+        assertEquals(State.OK, steps[0].state)
+        assertEquals(State.UNKNOWN, steps[6].state)
+    }
+
+    @Test
     fun httpReplies() {
         fun read(raw: String) = RouterTransport.readReply(raw.replace("\n", "\r\n").byteInputStream())
         val sized = read("HTTP/1.1 200 OK\nContent-Length: 5\nSet-Cookie: a=1\nSet-Cookie: b=2\n\nhelloEXTRA")
