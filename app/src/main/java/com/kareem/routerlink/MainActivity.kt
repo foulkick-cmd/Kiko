@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,7 +23,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.kareem.routerlink.core.*
+import java.security.cert.CertificateException
 import java.util.concurrent.Executors
+import javax.net.ssl.SSLException
 
 internal const val HOST = "192.168.1.1"
 
@@ -55,7 +58,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
         phone = Phone(this)
-        transport = RouterTransport(HOST, store) { phone.open(it) }
+        transport = RouterTransport(HOST, store, { phone.open(it) }) { log.add("Router certificate", it) }
         client = RouterClient(transport, log)
 
         val root = LinearLayout(this).apply {
@@ -130,6 +133,8 @@ class MainActivity : Activity() {
         log.add("Error: ${e.javaClass.simpleName}: ${e.message}")
         val text = when (e) {
             is AuthException, is ApiException, is CertificateChangedException -> e.message ?: "Error"
+            is SSLException, is CertificateException ->
+                "Secure connection to the router failed (${e.message}). Tap the title 5 times and share the log."
             else -> "Cannot reach the router at $HOST (${e.message}). Connect to the router's Wi-Fi."
         }
         message(text)
@@ -282,6 +287,10 @@ class MainActivity : Activity() {
         body.addView(button("Open router web page") {
             startActivity(Intent(this, WebActivity::class.java))
         })
+        body.addView(button("Open in phone browser") {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$HOST/")))
+        })
+        body.addView(text("If the in-app page stays blank, use the phone browser.", 13f))
         if (paths.isEmpty()) {
             body.addView(
                 text(

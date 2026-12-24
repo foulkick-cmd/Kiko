@@ -11,8 +11,8 @@ android {
         applicationId 'com.kareem.routerlink'
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.2.1'
     }
 
     // fixed key so every new build installs as an update over the previous one
@@ -39,9 +39,18 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+
+    packaging {
+        resources {
+            excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
+        }
+    }
 }
 
 dependencies {
+    // TLS and RSA tolerant of the router's certificate, which Android cannot parse
+    implementation 'org.bouncycastle:bctls-jdk18on:1.87'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

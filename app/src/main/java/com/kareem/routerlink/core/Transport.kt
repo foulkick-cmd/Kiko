@@ -1,16 +1,23 @@
 package com.kareem.routerlink.core
 
+import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+import org.bouncycastle.tls.TlsNoCloseNotifyException
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.net.Socket
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLConnection
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.Base64
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.X509ExtendedTrustManager
 
 class HttpResult(val status: Int, val body: String)
 
@@ -30,39 +37,73 @@ class CertificateChangedException :
 /**
  * HTTPS to the router only. The self-signed certificate is accepted on these connections
  * alone; no global TLS setting is changed.
+ *
+ * Uses Bouncy Castle's TLS instead of the platform's: Android (Conscrypt) could not parse
+ * the public key in this router's certificate, so the handshake failed before any login.
  */
 class RouterTransport(
     private val host: String,
     private val certStore: CertStore,
-    private val opener: (URL) -> URLConnection = { it.openConnection() }
+    private val opener: (URL) -> URLConnection = { it.openConnection() },
+    private val onCertificate: (String) -> Unit = {}
 ) : Transport {
     private val cookies = LinkedHashMap<String, String>()
 
     @Volatile
     private var seenFingerprint: String? = null
 
-    private val trustManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =
-            throw CertificateException("Client certificates are not used")
+    // "Extended" so that the TLS library does not wrap it in checks of its own.
+    private val trustManager = object : X509ExtendedTrustManager() {
+        private fun refuseClient(): Nothing = throw CertificateException("Client certificates are not used")
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = refuseClient()
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) = refuseClient()
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) = refuseClient()
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = check(chain)
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) = check(chain)
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) = check(chain)
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        private fun check(chain: Array<out X509Certificate>?) {
             val cert = chain?.firstOrNull() ?: throw CertificateException("No certificate")
-            val print = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                .joinToString("") { "%02x".format(it) }
+            val der = cert.encoded
+            val print = MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }
+            if (print != seenFingerprint) {
+                // The certificate is public; logging it lets a parsing fault be reproduced.
+                onCertificate("key ${cert.publicKey.algorithm}, signature ${cert.sigAlgName}\n" + Base64.getEncoder().encodeToString(der))
+            }
             seenFingerprint = print
             val pinned = certStore.fingerprint
             if (pinned != null && pinned != print) throw CertificateException("Router certificate changed")
         }
-
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
-    private val socketFactory = SSLContext.getInstance("TLS")
+    private val socketFactory = SSLContext.getInstance("TLS", BouncyCastleJsseProvider(Crypto.provider))
         .apply { init(null, arrayOf(trustManager), null) }.socketFactory
 
     /** Call after a successful login. */
     fun pinCertificate() {
         if (certStore.fingerprint == null) certStore.fingerprint = seenFingerprint
+    }
+
+    /**
+     * Small web servers often close without the TLS goodbye. What arrived is kept; a cut-off
+     * reply then fails to parse instead of being taken as complete.
+     */
+    private fun readAll(stream: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        stream.use {
+            try {
+                while (true) {
+                    val n = it.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                }
+            } catch (e: TlsNoCloseNotifyException) {
+                // End of the reply.
+            }
+        }
+        return out.toByteArray().decodeToString()
     }
 
     @Synchronized
@@ -100,7 +141,7 @@ class RouterTransport(
                 }
             }
             val stream = if (status < 400) conn.inputStream else conn.errorStream
-            val text = stream?.use { it.readBytes().decodeToString() } ?: ""
+            val text = stream?.let { readAll(it) } ?: ""
             return HttpResult(status, text)
         } catch (e: IOException) {
             var cause: Throwable? = e

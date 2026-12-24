@@ -1,5 +1,6 @@
 package com.kareem.routerlink.core
 
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import java.security.KeyFactory
 import java.security.SecureRandom
 import java.security.spec.X509EncodedKeySpec
@@ -11,6 +12,9 @@ import javax.crypto.spec.SecretKeySpec
 /** Encryption used by newer Zyxel web interfaces. NOT verified on the NR5103EV2. */
 object Crypto {
     private val random = SecureRandom()
+
+    /** Used where the platform rejects the router's keys; never registered globally. */
+    val provider = BouncyCastleProvider()
 
     fun randomBytes(n: Int) = ByteArray(n).also { random.nextBytes(it) }
     fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
@@ -27,7 +31,7 @@ object Crypto {
 
     fun rsaEncrypt(publicKeyPem: String, data: ByteArray): ByteArray {
         val der = unb64(publicKeyPem.replace(Regex("-----(BEGIN|END)[^-]*-----"), ""))
-        val publicKey = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der))
+        val publicKey = KeyFactory.getInstance("RSA", provider).generatePublic(X509EncodedKeySpec(der))
         val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
         cipher.init(Cipher.ENCRYPT_MODE, publicKey)
         return cipher.doFinal(data)
