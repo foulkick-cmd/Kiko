@@ -57,7 +57,9 @@ class CellStatus(
     val operator: String?,
     val lte: Signal,
     val nr: Signal,
-    val wanIp: String?
+    val wanIp: String?,
+    /** The router reports that it has no cell; its zero and default readings are blanked. */
+    val noService: Boolean = false
 ) {
     companion object {
         val OIDS = listOf("cellwan_status", "cardpage_status", "status")
@@ -78,19 +80,30 @@ class CellStatus(
             val nr = Signal(number(f("NSA_RSRP"), -140.0), number(f("NSA_RSRQ"), -240.0), number(f("NSA_SINR")))
             val tech = f("INTF_Current_Access_Technology", "CurrentAccessTechnology")
             val nsaOn = f("NSA_Enable")?.lowercase() in listOf("true", "1")
+            val cellId = f("INTF_Cell_ID")
+            val link = f("INTF_Status")
+            val noService = lte.rsrp == null && nr.rsrp == null && (cellId == "0" || link.equals("Down", true))
+            fun live(value: String?) = if (noService) null else value
             return CellStatus(
-                networkType = networkType(tech, nsaOn || nr.rsrp != null),
-                band = f("INTF_Current_Band", "CurrentBand"),
-                nrBand = f("NSA_Band"),
-                cellId = f("INTF_Cell_ID"),
-                pci = f("INTF_PhyCell_ID", "INTF_PCI"),
-                nrPci = f("NSA_PCI", "NSA_PhyCellID"),
-                rfcn = f("INTF_RFCN"),
-                operator = f("INTF_Network_In_Use", "NetworkInUse"),
-                lte = lte,
+                networkType = if (noService) "No service" else networkType(tech, nsaOn || nr.rsrp != null),
+                band = live(f("INTF_Current_Band", "CurrentBand")),
+                nrBand = live(f("NSA_Band")),
+                cellId = live(cellId),
+                pci = live(f("INTF_PhyCell_ID", "INTF_PCI")),
+                nrPci = f("NSA_PCI", "NSA_PhyCellID")?.takeIf { nr.rsrp != null },
+                rfcn = live(f("INTF_RFCN")),
+                operator = live(operator(f("INTF_Network_In_Use", "NetworkInUse"))),
+                lte = if (noService) Signal(null, null, null) else lte,
                 nr = nr,
-                wanIp = ipv4(f("INTF_IP_Address", "INTF_IPv4_Address", "WanIPAddress", "IPv4Address", "IPAddress"))
+                wanIp = ipv4(f("INTF_IP_Address", "INTF_IPv4_Address", "WanIPAddress", "IPv4Address", "IPAddress")),
+                noService = noService
             )
+        }
+
+        /** "Current_<name>_<code>" with empty parts when there is no network. */
+        fun operator(text: String?): String? {
+            if (text == null || !text.startsWith("Current_", true)) return text
+            return text.substring(8).split('_').filter { it.isNotBlank() }.joinToString(" ").ifEmpty { null }
         }
 
         /** LAN addresses of the router itself are not a WAN address. */
@@ -110,7 +123,7 @@ class CellStatus(
     }
 }
 
-class Traffic(val name: String, val received: Long, val sent: Long)
+class Traffic(val name: String, val received: Long, val sent: Long, val named: Boolean = true)
 
 /** Finds BytesReceived/BytesSent counters in a Traffic_Status reply (layout unverified). */
 fun trafficCounters(objects: List<JSONObject>): List<Traffic> {
@@ -121,8 +134,8 @@ fun trafficCounters(objects: List<JSONObject>): List<Traffic> {
     fun walk(node: Any?, label: String, names: JSONArray?, index: Int) {
         if (node is JSONObject) {
             if (node.has("BytesReceived") && node.has("BytesSent")) {
-                val n = name(node) ?: name(names?.optJSONObject(index)) ?: "$label ${index + 1}"
-                out.add(Traffic(n, node.optLong("BytesReceived"), node.optLong("BytesSent")))
+                val n = name(node) ?: name(names?.optJSONObject(index))
+                out.add(Traffic(n ?: "$label ${index + 1}", node.optLong("BytesReceived"), node.optLong("BytesSent"), n != null))
             }
             for (k in node.keys()) {
                 val child = node.get(k)
@@ -135,4 +148,22 @@ fun trafficCounters(objects: List<JSONObject>): List<Traffic> {
     }
     objects.forEachIndexed { i, o -> walk(o, "Interface", null, i) }
     return out
+}
+
+/** The counters worth showing, under readable names. Unnamed and per-port entries are left out. */
+fun usageRows(counters: List<Traffic>): List<Traffic> {
+    val rows = LinkedHashMap<String, Traffic>()
+    for (c in counters) {
+        val lower = c.name.lowercase()
+        val label = when {
+            "cellular" in lower || "wwan" in lower -> "Cellular WAN"
+            lower == "ethwan" -> "Ethernet WAN"
+            lower == "default" -> "LAN (Default)"
+            Regex("^eth\\d.*").matches(lower) || !c.named -> continue
+            else -> c.name
+        }
+        val old = rows[label]
+        rows[label] = Traffic(label, c.received + (old?.received ?: 0), c.sent + (old?.sent ?: 0))
+    }
+    return rows.values.sortedBy { it.name != "Cellular WAN" }
 }

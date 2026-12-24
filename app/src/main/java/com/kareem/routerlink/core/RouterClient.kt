@@ -114,7 +114,12 @@ class RouterClient(
             url += (if ('?' in url) "&" else "?") + "sessionkey=" + URLEncoder.encode(sessionKey, "UTF-8")
             headers["CSRFToken"] = sessionKey
         }
-        val reply = transport.request(method, url, body?.let { encrypt(it) }, headers)
+        val reply = try {
+            transport.request(method, url, body?.let { encrypt(it) }, headers)
+        } catch (e: IOException) {
+            log.add("$method $path failed: ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
         val text = decrypt(reply.body)
         log.add("$method $path -> HTTP ${reply.status}", text)
         if (body != null) log.add("  request body", body)

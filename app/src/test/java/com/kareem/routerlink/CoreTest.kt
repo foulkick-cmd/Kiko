@@ -113,6 +113,30 @@ class CoreTest {
     }
 
     @Test
+    fun linkDownShowsNoServiceInsteadOfDefaults() {
+        val d = dump(
+            "cellwan_status" to """{"INTF_Status":"Down","INTF_Network_In_Use":"Current___","INTF_Cell_ID":0,
+            "INTF_PhyCell_ID":0,"NSA_PCI":0,"INTF_SINR":-20,"INTF_RSRP":-140}"""
+        )
+        val s = CellStatus.from(d)
+        assertTrue(s.noService)
+        assertEquals("No service", s.networkType)
+        listOf(s.operator, s.cellId, s.pci, s.nrPci).forEach { assertNull(it) }
+        assertNull(s.lte.sinr)
+        assertEquals("STC 42001", CellStatus.operator("Current_STC_42001"))
+        assertEquals(State.PROBLEM, Diagnosis.run(d, NetTest(null, null))[2].state)
+
+        val rows = usageRows(
+            listOf(
+                Traffic("Default", 1, 6), Traffic("Cellular WAN", 1, 2), Traffic("Cellular WAN", 3, 4),
+                Traffic("eth0.1", 1, 1), Traffic("ethIfaceSt 3", 0, 0, false)
+            )
+        )
+        assertEquals(listOf("Cellular WAN", "LAN (Default)"), rows.map { it.name })
+        assertEquals(4L, rows[0].received)
+    }
+
+    @Test
     fun httpReplies() {
         fun read(raw: String) = RouterTransport.readReply(raw.replace("\n", "\r\n").byteInputStream())
         val sized = read("HTTP/1.1 200 OK\nContent-Length: 5\nSet-Cookie: a=1\nSet-Cookie: b=2\n\nhelloEXTRA")

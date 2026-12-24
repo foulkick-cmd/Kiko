@@ -94,6 +94,7 @@ object Diagnosis {
             s.rsrq?.let { Triple("RSRQ", "$it dB", Rating.rsrq(it)) },
             s.sinr?.let { Triple("SINR", "$it dB", Rating.sinr(it)) }
         )
+        if (status.noService) return Step(t, State.WARNING, "No signal reading: the router is not connected to a mobile cell.")
         if (parts.isEmpty()) return Step(t, State.UNKNOWN, NOT_REPORTED)
         val text = parts.joinToString { "${it.first} ${it.second} (${it.third.label})" }
         return if (parts.any { it.third == Quality.POOR }) {

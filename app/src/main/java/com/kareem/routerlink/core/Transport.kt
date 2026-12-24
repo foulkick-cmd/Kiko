@@ -127,7 +127,7 @@ class RouterTransport(
         val tls = secure
         var socket = connect(if (tls) 443 else 80)
         try {
-            socket.soTimeout = 20000
+            socket.soTimeout = 10000
             if (tls) {
                 socket = socketFactory.createSocket(socket, host, 443, true)
                 (socket as SSLSocket).startHandshake()

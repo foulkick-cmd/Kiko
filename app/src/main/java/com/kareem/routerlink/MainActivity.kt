@@ -23,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.kareem.routerlink.core.*
+import java.io.InterruptedIOException
 import java.security.cert.CertificateException
 import java.util.concurrent.Executors
 import javax.net.ssl.SSLException
@@ -167,6 +168,11 @@ class MainActivity : Activity() {
                 unavailable.remove(oid)
             } catch (e: ApiException) {
                 unavailable.add(oid)
+            } catch (e: InterruptedIOException) {
+                // One oid that never answers must not end the whole run. If nothing has
+                // answered yet, the router itself is out of reach.
+                if (found.isEmpty()) throw e
+                unavailable.add(oid)
             }
         }
         return Dump(found)
@@ -264,6 +270,7 @@ class MainActivity : Activity() {
         row("Cell ID", s.cellId)
         row("PCI", listOfNotNull(s.pci, s.nrPci?.let { "NR $it" }).joinToString(" / ").ifEmpty { null })
         row("Frequency (RFCN)", s.rfcn)
+        if (s.noService) body.addView(text("The router is not connected to a mobile cell. See Troubleshoot.", 15f, bold = true))
         signal(if (s.networkType == "5G SA") "Signal" else "LTE signal", s.lte)
         if (s.nr.rsrp != null) signal("5G NR signal", s.nr)
         heading("Addresses")
@@ -271,7 +278,7 @@ class MainActivity : Activity() {
         row("Router LAN IP", HOST)
         row("This phone", phone.address())
         heading("Data usage (router counters)")
-        val traffic = dump.objects["Traffic_Status"]?.let { trafficCounters(it) }.orEmpty()
+        val traffic = dump.objects["Traffic_Status"]?.let { usageRows(trafficCounters(it)) }.orEmpty()
         if (traffic.isEmpty()) row("Usage", null)
         traffic.forEach { row(it.name, "↓ ${size(it.received)}  ↑ ${size(it.sent)}") }
         if (dump.objects["cellwan_status"] == null) {
