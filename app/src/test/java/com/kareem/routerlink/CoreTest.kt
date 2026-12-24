@@ -197,6 +197,22 @@ class CoreTest {
     }
 
     @Test
+    fun webCallsAreSanitisedAndOnlyReadsReplayed() {
+        val call = WebCalls.describe("GET", "/cgi-bin/DAL", "oid=log&sessionkey=9&_=123")
+        assertEquals("GET /cgi-bin/DAL?oid=log", call)
+        assertNull(WebCalls.describe("GET", "/js/app.js", null))
+        val calls = listOf(
+            call!!, "GET /cgi-bin/DAL?oid=log_setting", "GET /cgi-bin/UserLogout", "GET /cgi-bin/UserLoginCheck",
+            "GET /cgi-bin/Log?action=clear", "POST /cgi-bin/Log", "GET /cgi-bin/DAL?oid=cellwan_status"
+        )
+        assertEquals(listOf("/cgi-bin/DAL?oid=log"), WebCalls.logPaths(calls))
+        assertEquals(3, WebCalls.readable(calls).size)
+        val line = WebCalls.formatLog("""{"Object":[{"time":"t1","msg":"up"}]}""")
+        assertTrue(line == "t1 | up" || line == "up | t1")
+        assertEquals("plain line", WebCalls.formatLog("plain line"))
+    }
+
+    @Test
     fun trafficWithZyxelStyleNameArray() {
         val t = trafficCounters(
             listOf(JSONObject("""{"ipIface":[{"X_ZYXEL_SrvName":"WWAN"}],"ipIfaceSt":[{"BytesReceived":10,"BytesSent":5}]}"""))

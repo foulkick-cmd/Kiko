@@ -24,9 +24,9 @@ import android.widget.TextView
 import com.kareem.routerlink.core.*
 import java.util.concurrent.Executors
 
-private const val HOST = "192.168.1.1"
+internal const val HOST = "192.168.1.1"
 
-private enum class Tab(val label: String) { MONITOR("Monitor"), NETWORK("Network"), HELP("Troubleshoot"), DEVICE("Device"), DEBUG("Debug") }
+private enum class Tab(val label: String) { MONITOR("Monitor"), LOG("Log"), NETWORK("Network"), HELP("Troubleshoot"), DEVICE("Device"), DEBUG("Debug") }
 
 class MainActivity : Activity() {
     private lateinit var store: Store
@@ -181,6 +181,7 @@ class MainActivity : Activity() {
                 body.addView(text("Loading…", 16f))
                 refreshMonitor()
             }
+            Tab.LOG -> showRouterLog()
             Tab.NETWORK -> showNetwork()
             Tab.HELP -> showHelp()
             Tab.DEVICE -> showDevice()
@@ -271,6 +272,43 @@ class MainActivity : Activity() {
     private fun size(bytes: Long) = when {
         bytes >= 1L shl 30 -> "%.2f GB".format(bytes / (1L shl 30).toDouble())
         else -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    }
+
+    // ---- Router log
+
+    private fun showRouterLog() {
+        val current = screen
+        val paths = WebCalls.logPaths(CallStore.all(this))
+        body.addView(button("Open router web page") {
+            startActivity(Intent(this, WebActivity::class.java))
+        })
+        if (paths.isEmpty()) {
+            body.addView(
+                text(
+                    "The app does not know this firmware's log request yet. Open the router web page, " +
+                        "sign in and open the Log page: you can read the log there. Then come back; " +
+                        "if the request is recognised, the log also appears on this tab.",
+                    14f
+                )
+            )
+            return
+        }
+        body.addView(button("Refresh") { show(Tab.LOG) })
+        task("Reading log…", {
+            paths.map { path ->
+                val reply = client.get(path)
+                path to if (reply.status in 200..299) WebCalls.formatLog(reply.body) else "HTTP ${reply.status}"
+            }
+        }) { replies ->
+            if (current != screen) return@task
+            replies.forEach { (path, log) ->
+                heading(path.removePrefix("/cgi-bin/"))
+                body.addView(text(log.takeLast(60_000).ifBlank { "Empty." }, 12f).apply {
+                    typeface = Typeface.MONOSPACE
+                    setTextIsSelectable(true)
+                })
+            }
+        }
     }
 
     // ---- Network
@@ -493,11 +531,14 @@ class MainActivity : Activity() {
                 runCatching { client.logout() }
                 client.login("admin", password)
                 read(Fields.ALL_OIDS)
-                Unit
+                val calls = CallStore.all(this)
+                // Also read whatever the router's own web page asked for.
+                WebCalls.readable(calls).forEach { runCatching { client.get(it) } }
+                log.add("Web page requests:\n" + calls.sorted().joinToString("\n"))
             }) { if (tab == Tab.DEBUG) show(Tab.DEBUG) }
         })
         body.addView(button("Share") {
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, log.text().takeLast(100_000))
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, log.text().takeLast(200_000))
             startActivity(Intent.createChooser(send, "Send Debug report"))
         })
         body.addView(button("Copy") {
