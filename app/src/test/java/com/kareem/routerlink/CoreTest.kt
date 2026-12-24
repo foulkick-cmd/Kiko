@@ -148,6 +148,31 @@ class CoreTest {
     }
 
     @Test
+    fun apnAgainstSimOperator() {
+        fun step(apn: String, online: Boolean?) = Diagnosis.run(
+            dump("cellwan_status" to """{"USIM_IMSI":"420030000000000"}""", "cellwan_wan" to """{"APN":"$apn"}"""),
+            NetTest(online, online)
+        )[4]
+        assertEquals(State.WARNING, step("internet", false).state)
+        assertTrue(step("internet", false).message.contains("web1 or web2"))
+        assertFalse(step("web2", false).message.contains("usually"))
+        assertEquals(State.WARNING, step("jawalnet.com.sa", false).state)
+        assertTrue(step("internet", true).state != State.WARNING)
+        assertEquals("Mobily", Diagnosis.simOperator(null, "mobily 42003")?.name)
+        assertNull(Diagnosis.simOperator(null, "Vodafone"))
+    }
+
+    @Test
+    fun bandsOnceAndCellularAddress() {
+        assertEquals("B3 + B1 + n77", CellStatus.bandList("B3,B1,n77,n77", "n77"))
+        assertNull(CellStatus.bandList(null, null))
+        fun wan(oid: String, json: String) = CellStatus.from(dump(oid to json)).wanIp
+        assertEquals("10.20.30.40", wan("cellwan_status", """{"INTF_IP":"10.20.30.40","INTF_DNS_IP":"8.8.8.8"}"""))
+        assertEquals("100.64.1.2", wan("status", """{"wan":[{"Name":"ETHWAN","ip_addr":"10.0.0.9"},{"X_ZYXEL_SrvName":"Cellular WAN","IPv4":[{"ip_addr":"100.64.1.2"}]}]}"""))
+        assertNull(wan("cellwan_status", """{"DNS_IP":"8.8.8.8","Gateway_IP":"10.0.0.1"}"""))
+    }
+
+    @Test
     fun httpReplies() {
         fun read(raw: String) = RouterTransport.readReply(raw.replace("\n", "\r\n").byteInputStream())
         val sized = read("HTTP/1.1 200 OK\nContent-Length: 5\nSet-Cookie: a=1\nSet-Cookie: b=2\n\nhelloEXTRA")

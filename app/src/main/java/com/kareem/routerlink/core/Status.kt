@@ -95,10 +95,48 @@ class CellStatus(
                 operator = live(operator(f("INTF_Network_In_Use", "NetworkInUse"))),
                 lte = if (noService) Signal(null, null, null) else lte,
                 nr = nr,
-                wanIp = ipv4(f("INTF_IP_Address", "INTF_IPv4_Address", "WanIPAddress", "IPv4Address", "IPAddress")),
+                wanIp = ipv4(f("INTF_IP_Address", "INTF_IPv4_Address", "WanIPAddress", "IPv4Address", "IPAddress"))
+                    ?: cellularAddress(dump),
                 noService = noService
             )
         }
+
+        private val ADDRESS_KEY = Regex("(?i)(.*_)?(ip|ipv4)_?(addr|address)?")
+        private val NOT_OWN_ADDRESS = Regex("(?i)dns|gateway|gw|mask|server|lan")
+
+        /**
+         * Fallback while the firmware's field name is unknown: an address-like field in
+         * cellwan_status, or inside an entry that is named as the cellular interface.
+         */
+        private fun cellularAddress(dump: Dump): String? {
+            fun search(node: Any?, cellular: Boolean): String? {
+                if (node is JSONArray) {
+                    for (i in 0 until node.length()) search(node.get(i), cellular)?.let { return it }
+                } else if (node is JSONObject) {
+                    val keys = node.keys().asSequence().toList()
+                    val inside = cellular || listOf("X_ZYXEL_SrvName", "X_ZYXEL_IfName", "Name", "Alias")
+                        .any { Regex("(?i)cellular|wwan").containsMatchIn(node.optString(it)) }
+                    if (inside) for (k in keys) {
+                        if (ADDRESS_KEY.matches(k) && !NOT_OWN_ADDRESS.containsMatchIn(k)) {
+                            ipv4(node.get(k).toString())?.let { return it }
+                        }
+                    }
+                    for (k in keys) search(node.get(k), inside)?.let { return it }
+                }
+                return null
+            }
+            for (oid in OIDS) for (obj in dump.objects[oid].orEmpty()) {
+                search(obj, oid == "cellwan_status")?.let { return it }
+            }
+            return null
+        }
+
+        /** Each band once; the router repeats carriers and the NR band appears in both fields. */
+        fun bandList(band: String?, nrBand: String?): String? = listOfNotNull(band, nrBand)
+            .flatMap { it.split(Regex("[,+;]+")) }
+            .map { it.trim() }.filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .joinToString(" + ").ifEmpty { null }
 
         /** "Current_<name>_<code>" with empty parts when there is no network. */
         fun operator(text: String?): String? {

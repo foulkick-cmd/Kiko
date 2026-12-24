@@ -270,7 +270,7 @@ class MainActivity : Activity() {
         val s = CellStatus.from(dump)
         row("Network type", s.networkType)
         row("Operator", s.operator)
-        row("Band", listOfNotNull(s.band, s.nrBand?.let { "NR $it" }).joinToString(" + ").ifEmpty { null })
+        row("Band", CellStatus.bandList(s.band, s.nrBand))
         row("Cell ID", s.cellId)
         row("PCI", listOfNotNull(s.pci, s.nrPci?.let { "NR $it" }).joinToString(" / ").ifEmpty { null })
         row("Frequency (RFCN)", s.rfcn)

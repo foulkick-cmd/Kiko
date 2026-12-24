@@ -14,6 +14,15 @@ class Step(val title: String, val state: State, val message: String, val fix: Fi
 /** Results of tests run from the phone. Null means the test could not be run. */
 class NetTest(val dnsOk: Boolean?, val pingOk: Boolean?)
 
+/** Usual internet APNs of Saudi operators, from third-party listings (not official). */
+class Operator(val name: String, val plmn: String, val apns: List<String>)
+
+val SAUDI_OPERATORS = listOf(
+    Operator("STC", "42001", listOf("jawalnet.com.sa")),
+    Operator("Mobily", "42003", listOf("web1", "web2")),
+    Operator("Zain", "42004", listOf("zain"))
+)
+
 object Diagnosis {
     private const val NOT_REPORTED = "The router did not report this (field not mapped yet). Send the Debug report."
 
@@ -26,7 +35,12 @@ object Diagnosis {
             operatorLock(sim, registration, status),
             registration(registration, status, dump.find("INTF_Reject_Cause", "RejectCause", "Reject_Cause")),
             signal(status),
-            apn(dump.find(*Fields.APN.toTypedArray(), oids = Fields.APN_OIDS + CellStatus.OIDS), status),
+            apn(
+                dump.find(*Fields.APN.toTypedArray(), oids = Fields.APN_OIDS + CellStatus.OIDS),
+                status,
+                simOperator(dump.find("USIM_IMSI", "INTF_IMSI", "IMSI"), status.operator),
+                net
+            ),
             internet(net),
             locks(dump)
         )
@@ -102,10 +116,20 @@ object Diagnosis {
         } else Step(t, State.OK, text)
     }
 
-    private fun apn(apn: String?, status: CellStatus): Step {
+    /** From the SIM's own number where readable, else from the network it registered on. */
+    fun simOperator(imsi: String?, network: String?): Operator? =
+        SAUDI_OPERATORS.firstOrNull { imsi?.startsWith(it.plmn) == true }
+            ?: SAUDI_OPERATORS.firstOrNull { network != null && (it.plmn in network || network.contains(it.name, true)) }
+
+    private fun apn(apn: String?, status: CellStatus, operator: Operator?, net: NetTest): Step {
         val t = "5. APN and WAN IP"
         val name = apn ?: "not reported"
+        val mismatch = apn != null && operator != null && operator.apns.none { it.equals(apn.trim(), true) }
+        val online = status.wanIp != null || net.pingOk == true
+        val advice = if (!mismatch) "" else
+            " ${operator!!.name} SIMs usually use ${operator.apns.joinToString(" or ")} (unofficial list; confirm with the operator)."
         return when {
+            mismatch && !online -> Step(t, State.WARNING, "APN \"$apn\" does not look right for this SIM.$advice", Fix.SET_APN)
             status.wanIp != null -> Step(t, State.OK, "WAN IP ${status.wanIp}. APN: $name.")
             apn == null -> Step(t, State.UNKNOWN, "No WAN IP and no APN reported. $NOT_REPORTED", Fix.SET_APN)
             else -> Step(t, State.UNKNOWN, "APN: $apn. No WAN IP found in the router's answers. If the internet test below fails, check the APN with your operator.", Fix.SET_APN)
