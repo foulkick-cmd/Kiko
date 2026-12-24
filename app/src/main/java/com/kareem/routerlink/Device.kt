@@ -110,6 +110,9 @@ class Phone(context: Context) {
         true
     }
 
+    /** A socket tied to the Wi-Fi; refused by Android when a VPN claims all traffic. */
+    fun socket(): Socket = lan()?.socketFactory?.createSocket() ?: Socket()
+
     fun publicIp(): String {
         val wifi = lan()
         // Unbound, the answer could be the mobile data address, so do not guess.

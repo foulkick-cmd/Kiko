@@ -113,6 +113,18 @@ class CoreTest {
     }
 
     @Test
+    fun httpReplies() {
+        fun read(raw: String) = RouterTransport.readReply(raw.replace("\n", "\r\n").byteInputStream())
+        val sized = read("HTTP/1.1 200 OK\nContent-Length: 5\nSet-Cookie: a=1\nSet-Cookie: b=2\n\nhelloEXTRA")
+        assertEquals("hello", sized.body)
+        assertEquals(2, sized.headers.count { it.first == "Set-Cookie" })
+        assertEquals("hello", read("HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n3\nhel\n2\nlo\n0\n\n").body)
+        assertEquals("to the end", read("HTTP/1.0 401 No\n\nto the end").body)
+        assertTrue(runCatching { read("HTTP/1.1 200 OK\nContent-Length: 9\n\ncut") }.isFailure)
+        assertTrue(runCatching { read("") }.isFailure)
+    }
+
+    @Test
     fun statusParsing() {
         val s = CellStatus.from(
             dump(

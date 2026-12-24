@@ -58,7 +58,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
         phone = Phone(this)
-        transport = RouterTransport(HOST, store, { phone.open(it) }, { store.useHttp }) { log.add("Router certificate", it) }
+        transport = RouterTransport(HOST, store, { phone.socket() }, { store.useHttp }) { log.add("Router certificate", it) }
         client = RouterClient(transport, log, store)
 
         val root = LinearLayout(this).apply {
@@ -201,6 +201,8 @@ class MainActivity : Activity() {
         ui.removeCallbacks(poll)
         tabs.visibility = View.GONE
         body.removeAllViews()
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        body.addView(text("Version $version", 13f))
         body.addView(text("Router admin password for $HOST", 16f))
         val password = input("Password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         body.addView(password)
