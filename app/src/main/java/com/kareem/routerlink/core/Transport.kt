@@ -122,7 +122,28 @@ class RouterTransport(
 
     @Synchronized
     override fun request(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult {
-        val conn = opener(URL((if (secure) "https://" else "http://") + host + path)) as HttpURLConnection
+        val url = URL((if (secure) "https://" else "http://") + host + path)
+        return try {
+            exchange(opener, url, method, body, headers)
+        } catch (e: IOException) {
+            // A VPN or DNS app can forbid tying a socket to the Wi-Fi. That fails before anything
+            // is sent, so repeating the request unbound is safe, writes included.
+            if (!bindingRefused(e)) throw e
+            exchange({ it.openConnection() }, url, method, body, headers)
+        }
+    }
+
+    private fun bindingRefused(e: Throwable) =
+        generateSequence(e) { it.cause }.any { it.message?.contains("Binding socket to network") == true }
+
+    private fun exchange(
+        open: (URL) -> URLConnection,
+        url: URL,
+        method: String,
+        body: String?,
+        headers: Map<String, String>
+    ): HttpResult {
+        val conn = open(url) as HttpURLConnection
         if (conn is HttpsURLConnection) {
             conn.sslSocketFactory = socketFactory
             conn.hostnameVerifier = HostnameVerifier { name, _ -> name == host }

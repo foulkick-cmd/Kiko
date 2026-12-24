@@ -114,7 +114,7 @@ object Diagnosis {
     private fun internet(net: NetTest): Step {
         val t = "6. DNS and ping (from this phone)"
         return when {
-            net.dnsOk == null && net.pingOk == null -> Step(t, State.UNKNOWN, "Not run. Connect this phone to the router's Wi-Fi.")
+            net.dnsOk == null && net.pingOk == null -> Step(t, State.UNKNOWN, "Not run. Connect this phone to the router's Wi-Fi and turn off any VPN or DNS-changer app.")
             net.pingOk == false -> Step(t, State.PROBLEM, "No internet access through the router.", Fix.RECONNECT)
             net.dnsOk == false -> Step(t, State.PROBLEM, "Internet is reachable but DNS fails. Reboot the router or check its DNS settings.", Fix.REBOOT)
             net.dnsOk == true && net.pingOk == true -> Step(t, State.OK, "DNS resolves and ping succeeds.")

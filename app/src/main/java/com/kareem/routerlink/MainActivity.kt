@@ -136,7 +136,8 @@ class MainActivity : Activity() {
             is AuthException, is ApiException, is CertificateChangedException -> e.message ?: "Error"
             is SSLException, is CertificateException ->
                 "Secure connection to the router failed (${e.message}). Tap the title 5 times and share the log."
-            else -> "Cannot reach the router at $HOST (${e.message}). Connect to the router's Wi-Fi."
+            else -> "Cannot reach the router at $HOST (${e.message}). Connect to the router's Wi-Fi. " +
+                "If you are on it, turn off any VPN or DNS-changer app and mobile data, then try again."
         }
         message(text)
         if (e is AuthException) store.password = null

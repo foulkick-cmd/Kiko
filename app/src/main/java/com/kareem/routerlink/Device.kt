@@ -6,11 +6,13 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.kareem.routerlink.core.ApiException
 import com.kareem.routerlink.core.CertStore
 import com.kareem.routerlink.core.Crypto
 import com.kareem.routerlink.core.NetTest
 import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.security.KeyStore
 import java.util.concurrent.TimeUnit
@@ -100,7 +102,18 @@ class Phone(context: Context) {
 
     fun open(url: URL) = lan()?.openConnection(url) ?: url.openConnection()
 
+    /** True when a VPN or similar stops the app from choosing the Wi-Fi itself. */
+    private fun bindingRefused(network: Network): Boolean = try {
+        Socket().use { network.bindSocket(it) }
+        false
+    } catch (e: Exception) {
+        true
+    }
+
     fun publicIp(): String {
+        val wifi = lan()
+        // Unbound, the answer could be the mobile data address, so do not guess.
+        if (wifi != null && bindingRefused(wifi)) throw ApiException("Turn off the VPN or DNS app to check the public IP.")
         val connection = open(URL("https://api.ipify.org"))
         connection.connectTimeout = 5000
         connection.readTimeout = 5000
@@ -109,6 +122,8 @@ class Phone(context: Context) {
 
     fun netTest(): NetTest {
         val network = lan() ?: return NetTest(null, null)
+        // Unbound tests might run over mobile data and report the router as fine.
+        if (bindingRefused(network)) return NetTest(null, null)
         val dns = try {
             network.getAllByName("www.google.com").isNotEmpty()
         } catch (e: Exception) {
