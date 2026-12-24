@@ -1,0 +1,578 @@
+package com.kareem.routerlink
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.kareem.routerlink.core.*
+import java.util.concurrent.Executors
+
+private const val HOST = "192.168.1.1"
+
+private enum class Tab(val label: String) { MONITOR("Monitor"), NETWORK("Network"), HELP("Troubleshoot"), DEVICE("Device"), DEBUG("Debug") }
+
+class MainActivity : Activity() {
+    private lateinit var store: Store
+    private lateinit var phone: Phone
+    private lateinit var transport: RouterTransport
+    private lateinit var client: RouterClient
+    private val log = DebugLog()
+
+    /** One thread, so router requests never overlap. */
+    private val worker = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+    private val unavailable = HashSet<String>()
+
+    private lateinit var body: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var tabs: View
+    private lateinit var banner: TextView
+    private var tab = Tab.MONITOR
+    private var titleTaps = 0
+    private var screen = 0
+    private var busy = false
+    private var started = false
+    private val poll = Runnable { refreshMonitor() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+        phone = Phone(this)
+        transport = RouterTransport(HOST, store) { phone.open(it) }
+        client = RouterClient(transport, log)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+        }
+        root.addView(text("RouterLink", 22f, bold = true).apply {
+            setOnClickListener {
+                if (++titleTaps >= 5) {
+                    titleTaps = 0
+                    show(Tab.DEBUG)
+                }
+            }
+        })
+        val bar = LinearLayout(this)
+        Tab.values().filter { it != Tab.DEBUG }.forEach { t -> bar.addView(button(t.label) { show(t) }) }
+        tabs = HorizontalScrollView(this).apply { addView(bar) }
+        root.addView(tabs)
+        banner = text("", 14f).apply { visibility = View.GONE }
+        root.addView(banner)
+        body = column()
+        scroll = ScrollView(this).apply { addView(body) }
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        val saved = store.password
+        if (saved != null) login(saved) else showLogin()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        started = false
+        ui.removeCallbacks(poll)
+        // Free the router's session.
+        worker.execute { runCatching { client.logout() } }
+    }
+
+    override fun onDestroy() {
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    // ---- plumbing
+
+    private fun <T> task(label: String, work: () -> T, failed: () -> Unit = {}, done: (T) -> Unit) {
+        // Background polls (no label) must not swallow button taps.
+        if (label.isNotEmpty()) {
+            busy = true
+            message(label)
+        }
+        worker.execute {
+            val result = runCatching(work)
+            ui.post {
+                if (label.isNotEmpty()) busy = false
+                if (isDestroyed) return@post
+                result.onSuccess {
+                    if (label.isNotEmpty()) message("")
+                    done(it)
+                }.onFailure {
+                    fail(it)
+                    failed()
+                }
+            }
+        }
+    }
+
+    private fun fail(e: Throwable) {
+        log.add("Error: ${e.javaClass.simpleName}: ${e.message}")
+        val text = when (e) {
+            is AuthException, is ApiException, is CertificateChangedException -> e.message ?: "Error"
+            else -> "Cannot reach the router at $HOST (${e.message}). Connect to the router's Wi-Fi."
+        }
+        message(text)
+        if (e is AuthException) store.password = null
+        if (!client.loggedIn && tab != Tab.DEBUG) showLogin()
+    }
+
+    private fun message(text: String) {
+        banner.text = text
+        banner.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun login(password: String) {
+        task("Logging in…", {
+            client.login("admin", password)
+            transport.pinCertificate()
+            store.password = password
+        }) { show(tab) }
+    }
+
+    /** Reads the oids; ones the firmware rejects are skipped. */
+    private fun read(oids: List<String>, skipKnownMissing: Boolean = false): Dump {
+        val found = LinkedHashMap<String, List<org.json.JSONObject>>()
+        for (oid in oids) {
+            if (skipKnownMissing && oid in unavailable) continue
+            try {
+                found[oid] = client.dalGet(oid)
+                unavailable.remove(oid)
+            } catch (e: ApiException) {
+                unavailable.add(oid)
+            }
+        }
+        return Dump(found)
+    }
+
+    private fun show(target: Tab) {
+        tab = target
+        screen++
+        ui.removeCallbacks(poll)
+        body.removeAllViews()
+        scroll.scrollTo(0, 0)
+        tabs.visibility = if (client.loggedIn) View.VISIBLE else View.GONE
+        if (!client.loggedIn && target != Tab.DEBUG) {
+            showLogin()
+            return
+        }
+        when (target) {
+            Tab.MONITOR -> {
+                body.addView(text("Loading…", 16f))
+                refreshMonitor()
+            }
+            Tab.NETWORK -> showNetwork()
+            Tab.HELP -> showHelp()
+            Tab.DEVICE -> showDevice()
+            Tab.DEBUG -> showDebug()
+        }
+    }
+
+    private fun showLogin() {
+        screen++
+        ui.removeCallbacks(poll)
+        tabs.visibility = View.GONE
+        body.removeAllViews()
+        body.addView(text("Router admin password for $HOST", 16f))
+        val password = input("Password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        body.addView(password)
+        body.addView(button("Connect") {
+            if (password.text.isNotEmpty() && !busy) login(password.text.toString())
+        })
+        body.addView(button("Trust new router certificate") {
+            confirm("Trust new certificate?", "Do this only on your own router's network. Your password is sent at the next login.") {
+                store.fingerprint = null
+                message("Certificate forgotten. Tap Connect.")
+            }
+        })
+    }
+
+    // ---- Monitor
+
+    private fun refreshMonitor() {
+        if (!started || tab != Tab.MONITOR || !client.loggedIn) return
+        val current = screen
+        fun again() {
+            ui.removeCallbacks(poll)
+            ui.postDelayed(poll, 5000)
+        }
+        task("", { read(CellStatus.OIDS + "Traffic_Status", skipKnownMissing = true) }, { if (client.loggedIn) again() }) { dump ->
+            if (current != screen) return@task
+            renderMonitor(dump)
+            again()
+        }
+    }
+
+    private fun renderMonitor(dump: Dump) {
+        message("")
+        body.removeAllViews()
+        val s = CellStatus.from(dump)
+        row("Network type", s.networkType)
+        row("Operator", s.operator)
+        row("Band", listOfNotNull(s.band, s.nrBand?.let { "NR $it" }).joinToString(" + ").ifEmpty { null })
+        row("Cell ID", s.cellId)
+        row("PCI", listOfNotNull(s.pci, s.nrPci?.let { "NR $it" }).joinToString(" / ").ifEmpty { null })
+        row("Frequency (RFCN)", s.rfcn)
+        signal(if (s.networkType == "5G SA") "Signal" else "LTE signal", s.lte)
+        if (s.nr.rsrp != null) signal("5G NR signal", s.nr)
+        heading("Addresses")
+        row("WAN IP", s.wanIp)
+        row("Router LAN IP", HOST)
+        row("This phone", phone.address())
+        heading("Data usage (router counters)")
+        val traffic = dump.objects["Traffic_Status"]?.let { trafficCounters(it) }.orEmpty()
+        if (traffic.isEmpty()) row("Usage", null)
+        traffic.forEach { row(it.name, "↓ ${size(it.received)}  ↑ ${size(it.sent)}") }
+        if (dump.objects["cellwan_status"] == null) {
+            body.addView(text("The router did not answer cellwan_status. Tap the title 5 times and send a Debug report.", 14f))
+        }
+    }
+
+    private fun signal(title: String, s: Signal) {
+        heading(title)
+        metric("RSRP", s.rsrp, "dBm", s.rsrp?.let { Rating.rsrp(it) })
+        metric("RSRQ", s.rsrq, "dB", s.rsrq?.let { Rating.rsrq(it) })
+        metric("SINR", s.sinr, "dB", s.sinr?.let { Rating.sinr(it) })
+    }
+
+    private fun metric(name: String, value: Double?, unit: String, quality: Quality?) {
+        val view = row(name, value?.let { "$it $unit (${quality?.label})" })
+        quality?.let {
+            view.setTextColor(
+                when (it) {
+                    Quality.EXCELLENT, Quality.GOOD -> GREEN
+                    Quality.FAIR -> AMBER
+                    Quality.POOR -> RED
+                }
+            )
+        }
+    }
+
+    private fun size(bytes: Long) = when {
+        bytes >= 1L shl 30 -> "%.2f GB".format(bytes / (1L shl 30).toDouble())
+        else -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    }
+
+    // ---- Network
+
+    private val bandOids = Fields.BAND_OIDS + Fields.LOCK_OIDS + "cellwan_status"
+
+    private fun showNetwork() {
+        val current = screen
+        task("Reading settings…", { read(bandOids) }) { dump ->
+            if (current != screen) return@task
+            val locks = Planner.activeLocks(dump)
+            row(
+                "Restrictions",
+                if (locks.isNotEmpty()) locks.joinToString("\n")
+                else if (Planner.locksReadable(dump)) "None" else null
+            )
+            body.addView(button("Revert all to Auto") { revert() })
+
+            heading("Network mode")
+            Mode.values().forEach { mode -> body.addView(button(mode.label) { change(mode.label) { Planner.mode(it, mode) } }) }
+
+            heading("Band lock (Saudi bands)")
+            val lte = SAUDI_LTE.map { it to CheckBox(this).apply { text = "B$it" } }
+            val nr = SAUDI_NR.map { it to CheckBox(this).apply { text = "n$it" } }
+            body.addView(text("LTE", 15f, bold = true))
+            lte.chunked(4).forEach { group -> body.addView(line(group.map { it.second })) }
+            body.addView(text("5G NR", 15f, bold = true))
+            nr.chunked(4).forEach { group -> body.addView(line(group.map { it.second })) }
+            body.addView(button("Apply band lock") {
+                val l = lte.filter { it.second.isChecked }.map { it.first }.toSet()
+                val n = nr.filter { it.second.isChecked }.map { it.first }.toSet()
+                change("Band lock") { Planner.bands(it, l, n) }
+            })
+
+            heading("Cell lock")
+            if (Planner.cellLockSupported(dump)) {
+                val pci = input("PCI", InputType.TYPE_CLASS_NUMBER)
+                val frequency = input("Frequency (EARFCN)", InputType.TYPE_CLASS_NUMBER)
+                body.addView(pci)
+                body.addView(frequency)
+                body.addView(button("Lock to this cell") {
+                    val p = pci.text.toString().toIntOrNull()
+                    val f = frequency.text.toString().toIntOrNull()
+                    if (p == null || f == null) message("Enter PCI and frequency.")
+                    else change("Cell lock") { Planner.cellLock(it, p, f) }
+                })
+            } else {
+                body.addView(text("Not detected on this firmware.", 14f))
+            }
+        }
+    }
+
+    /** Reads fresh settings, shows what will happen, then writes. */
+    private fun change(title: String, plan: (Dump) -> Plan) {
+        if (busy) return
+        task("Reading settings…", { plan(read(bandOids + Fields.APN_OIDS + Fields.SIM_OIDS)) }) { p ->
+            val notes = p.problems.joinToString("\n")
+            if (!p.possible) {
+                info("$title: nothing changed", notes + "\n\nIf this looks wrong, send a Debug report.")
+                return@task
+            }
+            val warning = "The mobile connection may drop. Use \"Revert all to Auto\" if it does not return."
+            confirm(title, listOf(notes, warning).filter { it.isNotEmpty() }.joinToString("\n\n")) {
+                task("Saving…", { p.writes.forEach { client.dalPut(it.oid, it.obj) } }) {
+                    show(tab)
+                    info(title, "Accepted by the router.")
+                }
+            }
+        }
+    }
+
+    private fun revert() = change("Revert all to Auto") { Planner.revert(it) }
+
+    // ---- Troubleshoot
+
+    private fun showHelp() {
+        body.addView(button("Run checks") { runChecks() })
+        body.addView(text("Checks SIM, operator lock, registration, signal, APN, internet and locks.", 14f))
+    }
+
+    private fun runChecks() {
+        if (busy) return
+        val current = screen
+        task("Checking…", { Diagnosis.run(read(Fields.ALL_OIDS), phone.netTest()) }) { steps ->
+            if (current != screen) return@task
+            body.removeAllViews()
+            body.addView(button("Run checks again") { runChecks() })
+            val first = steps.firstOrNull { it.state == State.PROBLEM }
+            body.addView(
+                text(if (first == null) "No definite problem found." else "Problem found at: ${first.title}", 17f, bold = true)
+            )
+            steps.forEach { step ->
+                val title = text("${step.title} — ${step.state}", 16f, bold = true)
+                title.setTextColor(
+                    when (step.state) {
+                        State.OK -> GREEN
+                        State.WARNING -> AMBER
+                        State.PROBLEM -> RED
+                        State.UNKNOWN -> Color.GRAY
+                    }
+                )
+                body.addView(title)
+                body.addView(text(step.message, 14f))
+                step.fix?.let { fix -> body.addView(button(fix.label) { runFix(fix) }) }
+            }
+        }
+    }
+
+    private fun runFix(fix: Fix) {
+        when (fix) {
+            Fix.ENTER_PIN, Fix.SET_APN -> show(Tab.DEVICE)
+            Fix.REVERT -> revert()
+            Fix.RECONNECT -> reconnect()
+            Fix.REBOOT -> reboot()
+        }
+    }
+
+    // ---- Device
+
+    private fun showDevice() {
+        val current = screen
+        task("Reading…", { read(CellStatus.OIDS + Fields.APN_OIDS + Fields.SIM_OIDS) }) { dump ->
+            if (current != screen) return@task
+            heading("IP address")
+            row("WAN IP", CellStatus.from(dump).wanIp)
+            val public = row("Public IP", "not checked")
+            body.addView(button("Check public IP (asks api.ipify.org)") {
+                task("Checking…", { phone.publicIp() }) { public.text = it }
+            })
+            body.addView(button("Reconnect cellular (new IP)") { reconnect() })
+            body.addView(text("The operator decides whether you get a different address.", 14f))
+
+            heading("SIM settings")
+            row("APN", dump.find(*Fields.APN.toTypedArray(), oids = Fields.APN_OIDS))
+            val apn = input("New APN", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+            body.addView(apn)
+            body.addView(button("Save APN") {
+                val value = apn.text.toString().trim()
+                if (value.isNotEmpty()) change("APN $value") { Planner.apn(it, value) }
+            })
+            val pin = input("SIM PIN", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+            body.addView(pin)
+            body.addView(button("Enter PIN") {
+                val value = pin.text.toString()
+                pin.text.clear()
+                if (value.isNotEmpty()) change("Enter SIM PIN (3 wrong tries block the SIM)") { Planner.pin(it, value) }
+            })
+
+            heading("Router")
+            body.addView(button("Reboot router") { reboot() })
+            body.addView(button("Forget saved password and log out") {
+                store.password = null
+                task("Logging out…", { client.logout() }) { showLogin() }
+            })
+        }
+    }
+
+    private fun reconnect() {
+        if (busy) return
+        task("Reading…", { Planner.reconnect(read(Fields.RECONNECT_OIDS)) }) { pair ->
+            if (pair == null) {
+                confirm(
+                    "Reconnect not available",
+                    "No mobile-data switch was found on this firmware. Reboot the router instead? A reboot may also give a new IP."
+                ) { sendReboot() }
+                return@task
+            }
+            confirm("Reconnect cellular?", "Internet drops for a short time.") {
+                task("Reconnecting…", {
+                    val (off, on) = pair
+                    client.dalPut(off.oid, off.obj)
+                    Thread.sleep(5000)
+                    turnOn(on)
+                }) { message("Mobile data switched off and on again.") }
+            }
+        }
+    }
+
+    /** Leaving mobile data off is the worst outcome, so this write alone is retried. */
+    private fun turnOn(on: Write) {
+        var error: Exception? = null
+        repeat(3) {
+            try {
+                client.get("/cgi-bin/UserLoginCheck")
+                client.dalPut(on.oid, on.obj)
+                return
+            } catch (e: Exception) {
+                error = e
+                Thread.sleep(3000)
+            }
+        }
+        throw ApiException("Mobile data may still be OFF (${error?.message}). Reboot the router or enable it in its web page.")
+    }
+
+    private fun reboot() = confirm("Reboot router?", "Wi-Fi and internet stop for a few minutes.") { sendReboot() }
+
+    private fun sendReboot() {
+        task("Rebooting…", { client.reboot() }) {
+            showLogin()
+            message("Reboot accepted. Wait a few minutes, rejoin the Wi-Fi, then tap Connect.")
+        }
+    }
+
+    // ---- Debug
+
+    private fun showDebug() {
+        val output = text("", 11f).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        fun refresh() {
+            output.text = log.text().ifEmpty { "Log is empty." }
+        }
+        body.addView(button("Collect report") {
+            val password = store.password
+            if (password == null) message("Log in first. A failed login is already in the log below.")
+            else task("Collecting…", {
+                log.clear()
+                log.add("RouterLink ${packageManager.getPackageInfo(packageName, 0).versionName}")
+                runCatching { client.logout() }
+                client.login("admin", password)
+                read(Fields.ALL_OIDS)
+                Unit
+            }) { if (tab == Tab.DEBUG) show(Tab.DEBUG) }
+        })
+        body.addView(button("Share") {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, log.text().takeLast(100_000))
+            startActivity(Intent.createChooser(send, "Send Debug report"))
+        })
+        body.addView(button("Copy") {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("RouterLink log", log.text().takeLast(100_000)))
+        })
+        val path = input("GET path", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        path.setText("/cgi-bin/DAL?oid=cellwan_status")
+        body.addView(path)
+        body.addView(button("Send GET") {
+            val p = path.text.toString().trim()
+            if (p.startsWith("/")) task("Requesting…", { client.get(p) }) { refresh() }
+        })
+        body.addView(output)
+        refresh()
+    }
+
+    // ---- views
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(12), dp(8), dp(12), dp(24))
+    }
+
+    private fun text(value: String, size: Float, bold: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun heading(value: String) = body.addView(text(value, 18f, bold = true))
+
+    private fun row(name: String, value: String?): TextView {
+        val right = text(value ?: "—", 15f).apply { gravity = Gravity.END }
+        val line = LinearLayout(this)
+        line.addView(text(name, 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
+        line.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3f))
+        body.addView(line)
+        return right
+    }
+
+    private fun line(views: List<View>) = LinearLayout(this).also { row ->
+        views.forEach { row.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
+        repeat(4 - views.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
+    }
+
+    private fun button(label: String, action: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setOnClickListener { action() }
+    }
+
+    private fun input(hintText: String, type: Int) = EditText(this).apply {
+        hint = hintText
+        inputType = type
+        // Not setSingleLine(): it would remove password masking.
+        maxLines = 1
+    }
+
+    private fun confirm(title: String, message: String, yes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton("Continue") { _, _ -> yes() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun info(title: String, message: String) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show()
+    }
+
+    private companion object {
+        val GREEN = Color.rgb(46, 160, 67)
+        val AMBER = Color.rgb(230, 145, 0)
+        val RED = Color.rgb(219, 68, 55)
+    }
+}

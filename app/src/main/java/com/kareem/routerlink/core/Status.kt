@@ -1,0 +1,138 @@
+package com.kareem.routerlink.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** DAL objects read from the router, keyed by oid. */
+class Dump(val objects: Map<String, List<JSONObject>>) {
+    /** First value found, searching the oids in order, then the key names in order (any depth). */
+    fun find(vararg keys: String, oids: List<String> = objects.keys.toList()): String? {
+        for (oid in oids) for (obj in objects[oid].orEmpty()) for (key in keys) {
+            val v = search(obj, key)
+            if (v != null && v.toString().isNotBlank()) return v.toString()
+        }
+        return null
+    }
+
+    private fun search(node: Any?, key: String): Any? {
+        if (node is JSONObject) {
+            val names = node.keys().asSequence().toList()
+            names.firstOrNull { it.equals(key, true) }?.let { n ->
+                val v = node.get(n)
+                if (v !is JSONObject && v !== JSONObject.NULL) return v
+            }
+            for (n in names) search(node.get(n), key)?.let { return it }
+        } else if (node is JSONArray) {
+            for (i in 0 until node.length()) search(node.get(i), key)?.let { return it }
+        }
+        return null
+    }
+}
+
+enum class Quality(val label: String) { EXCELLENT("Excellent"), GOOD("Good"), FAIR("Fair"), POOR("Poor") }
+
+/** Common rules of thumb, not a standard. */
+object Rating {
+    fun rsrp(v: Double) = rate(v, -80.0, -90.0, -100.0)
+    fun rsrq(v: Double) = rate(v, -10.0, -15.0, -20.0)
+    fun sinr(v: Double) = rate(v, 20.0, 13.0, 0.0)
+    private fun rate(v: Double, excellent: Double, good: Double, fair: Double) = when {
+        v >= excellent -> Quality.EXCELLENT
+        v >= good -> Quality.GOOD
+        v >= fair -> Quality.FAIR
+        else -> Quality.POOR
+    }
+}
+
+class Signal(val rsrp: Double?, val rsrq: Double?, val sinr: Double?)
+
+class CellStatus(
+    val networkType: String?,
+    val band: String?,
+    val nrBand: String?,
+    val cellId: String?,
+    val pci: String?,
+    val nrPci: String?,
+    val rfcn: String?,
+    val operator: String?,
+    val lte: Signal,
+    val nr: Signal,
+    val wanIp: String?
+) {
+    companion object {
+        val OIDS = listOf("cellwan_status", "cardpage_status", "status")
+
+        /** Values the router uses for "not available" (reported by others, unverified). */
+        private fun number(text: String?, unavailable: Double? = null): Double? {
+            val v = text?.let { Regex("-?\\d+(\\.\\d+)?").find(it)?.value?.toDoubleOrNull() } ?: return null
+            return if (unavailable != null && v <= unavailable) null else v
+        }
+
+        fun from(dump: Dump): CellStatus {
+            fun f(vararg keys: String) = dump.find(*keys, oids = OIDS)
+            val lte = Signal(
+                number(f("INTF_RSRP"), -140.0),
+                number(f("INTF_RSRQ"), -240.0),
+                number(f("INTF_SINR"))
+            )
+            val nr = Signal(number(f("NSA_RSRP"), -140.0), number(f("NSA_RSRQ"), -240.0), number(f("NSA_SINR")))
+            val tech = f("INTF_Current_Access_Technology", "CurrentAccessTechnology")
+            val nsaOn = f("NSA_Enable")?.lowercase() in listOf("true", "1")
+            return CellStatus(
+                networkType = networkType(tech, nsaOn || nr.rsrp != null),
+                band = f("INTF_Current_Band", "CurrentBand"),
+                nrBand = f("NSA_Band"),
+                cellId = f("INTF_Cell_ID"),
+                pci = f("INTF_PhyCell_ID", "INTF_PCI"),
+                nrPci = f("NSA_PCI", "NSA_PhyCellID"),
+                rfcn = f("INTF_RFCN"),
+                operator = f("INTF_Network_In_Use", "NetworkInUse"),
+                lte = lte,
+                nr = nr,
+                wanIp = ipv4(f("INTF_IP_Address", "INTF_IPv4_Address", "WanIPAddress", "IPv4Address", "IPAddress"))
+            )
+        }
+
+        /** LAN addresses of the router itself are not a WAN address. */
+        private fun ipv4(text: String?): String? = text
+            ?.takeIf { Regex("(\\d{1,3}\\.){3}\\d{1,3}").matches(it) && it != "0.0.0.0" && !it.startsWith("192.168.1.") }
+
+        fun networkType(tech: String?, hasNrLeg: Boolean): String? {
+            val t = tech?.uppercase()
+            return when {
+                t == null -> if (hasNrLeg) "5G NSA" else null
+                "NSA" in t || "ENDC" in t || "EN-DC" in t -> "5G NSA"
+                "LTE" in t || "4G" in t -> if (hasNrLeg) "5G NSA" else "4G"
+                "NR" in t || "5G" in t -> "5G SA"
+                else -> tech
+            }
+        }
+    }
+}
+
+class Traffic(val name: String, val received: Long, val sent: Long)
+
+/** Finds BytesReceived/BytesSent counters in a Traffic_Status reply (layout unverified). */
+fun trafficCounters(objects: List<JSONObject>): List<Traffic> {
+    val out = ArrayList<Traffic>()
+    fun name(o: JSONObject?) = listOf("X_ZYXEL_SrvName", "X_ZYXEL_IfName", "Name", "Alias")
+        .map { o?.optString(it).orEmpty() }.firstOrNull { it.isNotBlank() }
+
+    fun walk(node: Any?, label: String, names: JSONArray?, index: Int) {
+        if (node is JSONObject) {
+            if (node.has("BytesReceived") && node.has("BytesSent")) {
+                val n = name(node) ?: name(names?.optJSONObject(index)) ?: "$label ${index + 1}"
+                out.add(Traffic(n, node.optLong("BytesReceived"), node.optLong("BytesSent")))
+            }
+            for (k in node.keys()) {
+                val child = node.get(k)
+                // Zyxel style: "ipIfaceSt" (counters) sits next to "ipIface" (names).
+                if (child is JSONArray) {
+                    for (i in 0 until child.length()) walk(child.get(i), k, node.optJSONArray(k.removeSuffix("St")), i)
+                } else walk(child, k, null, 0)
+            }
+        }
+    }
+    objects.forEachIndexed { i, o -> walk(o, "Interface", null, i) }
+    return out
+}

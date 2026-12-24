@@ -1,0 +1,207 @@
+package com.kareem.routerlink
+
+import com.kareem.routerlink.core.*
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.KeyPairGenerator
+import javax.crypto.Cipher
+
+/** A stand-in router that decrypts the login the way the described protocol requires. */
+private class FakeRouter(private val password: String) : Transport {
+    private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    private var aes = ByteArray(0)
+    var expired = false
+    var logins = 0
+    val calls = ArrayList<String>()
+    var lastWrite: JSONObject? = null
+
+    private fun encrypted(plain: String): HttpResult {
+        val iv = Crypto.randomBytes(16)
+        val body = JSONObject()
+            .put("iv", Crypto.b64(iv))
+            .put("content", Crypto.b64(Crypto.aesEncrypt(plain.toByteArray(), aes, iv)))
+        return HttpResult(200, body.toString())
+    }
+
+    private fun open(body: String): JSONObject {
+        val o = JSONObject(body)
+        return JSONObject(
+            Crypto.aesDecrypt(Crypto.unb64(o.getString("content")), aes, Crypto.unb64(o.getString("iv"))).decodeToString()
+        )
+    }
+
+    override fun clearCookies() {}
+
+    override fun request(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult {
+        calls.add("$method $path")
+        if (path == "/getRSAPublickKey") {
+            val pem = "-----BEGIN PUBLIC KEY-----\n" + Crypto.b64(keys.public.encoded) + "\n-----END PUBLIC KEY-----\n"
+            return HttpResult(200, JSONObject().put("RSAPublicKey", pem).put("result", "ZCFG_SUCCESS").toString())
+        }
+        if (path == "/UserLogin") {
+            logins++
+            val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply { init(Cipher.DECRYPT_MODE, keys.private) }
+            aes = Crypto.unb64(rsa.doFinal(Crypto.unb64(JSONObject(body!!).getString("key"))).decodeToString())
+            val given = Crypto.unb64(open(body).getString("Input_Passwd")).decodeToString()
+            if (given != password) return HttpResult(401, "")
+            expired = false
+            return encrypted("""{"result":"ZCFG_SUCCESS","sessionkey":"12345"}""")
+        }
+        if (expired) return HttpResult(401, "")
+        if (method == "PUT") lastWrite = open(body!!)
+        return encrypted("""{"result":"ZCFG_SUCCESS","Object":[{"INTF_Cell_ID":777,"INTF_RSRP":-95}]}""")
+    }
+}
+
+class CoreTest {
+    private fun dump(vararg pairs: Pair<String, String>) = Dump(pairs.associate { it.first to listOf(JSONObject(it.second)) })
+
+    @Test
+    fun encryptedLoginReadAndWrite() {
+        val router = FakeRouter("secret")
+        val log = DebugLog()
+        val client = RouterClient(router, log)
+        client.login("admin", "secret")
+        assertEquals(777, client.dalGet("cellwan_status")[0].getInt("INTF_Cell_ID"))
+        client.dalPut("cellwan", JSONObject().put("Enable", true))
+        assertTrue(router.lastWrite!!.getBoolean("Enable"))
+        assertTrue(router.calls.last().contains("sessionkey=12345"))
+        assertFalse(log.text().contains("12345"))
+        assertFalse(log.text().contains(Crypto.b64("secret".toByteArray())))
+    }
+
+    @Test
+    fun expiredSessionRenewsForReadsOnly() {
+        val router = FakeRouter("secret")
+        val client = RouterClient(router, DebugLog())
+        client.login("admin", "secret")
+        router.expired = true
+        client.dalGet("cellwan_status")
+        assertEquals(2, router.logins)
+        router.expired = true
+        assertTrue(runCatching { client.dalPut("cellwan", JSONObject()) }.exceptionOrNull() is ApiException)
+        assertEquals(2, router.logins)
+    }
+
+    @Test
+    fun wrongPasswordIsNotRetried() {
+        val router = FakeRouter("secret")
+        val client = RouterClient(router, DebugLog())
+        assertTrue(runCatching { client.login("admin", "bad") }.exceptionOrNull() is AuthException)
+        assertEquals(1, router.logins)
+        assertFalse(client.loggedIn)
+    }
+
+    @Test
+    fun statusParsing() {
+        val s = CellStatus.from(
+            dump(
+                "cellwan_status" to """{"INTF_RSRP":-101,"INTF_RSRQ":-240,"INTF_SINR":"5","INTF_Current_Access_Technology":"LTE",
+                "NSA_Enable":true,"NSA_RSRP":-88,"INTF_Current_Band":"LTE_BC3","NSA_Band":"n78"}""",
+                "status" to """{"wan":{"IPAddress":"100.70.1.2"}}"""
+            )
+        )
+        assertEquals("5G NSA", s.networkType)
+        assertEquals(-101.0, s.lte.rsrp!!, 0.0)
+        assertNull(s.lte.rsrq)
+        assertEquals("100.70.1.2", s.wanIp)
+        assertEquals("5G SA", CellStatus.networkType("NR5G-SA", false))
+        assertEquals(Quality.POOR, Rating.rsrp(-101.0))
+    }
+
+    private val bandDump = dump(
+        "cellwan_band" to """{"INTF_Preferred_Access_Technology":"Auto",
+            "INTF_Supported_Access_Technologies":"Auto,LTE,NR5G-NSA,NR5G-SA",
+            "INTF_Band_Auto":true,
+            "INTF_Supported_LTE_Bands":"LTE_BC1,LTE_BC3,LTE_BC7,LTE_BC20",
+            "INTF_Preferred_LTE_Band":"LTE_BC1,LTE_BC3,LTE_BC7,LTE_BC20",
+            "INTF_Supported_NR_Bands":["n1","n28","n78"],
+            "INTF_Preferred_NR_Band":["n1","n28","n78"]}"""
+    )
+
+    @Test
+    fun modeUsesRouterValues() {
+        val expected = mapOf(Mode.AUTO to "Auto", Mode.LTE_ONLY to "LTE", Mode.NSA to "NR5G-NSA", Mode.SA to "NR5G-SA")
+        for ((mode, value) in expected) {
+            assertEquals(value, Planner.mode(bandDump, mode).writes.single().obj.getString("INTF_Preferred_Access_Technology"))
+        }
+    }
+
+    @Test
+    fun bandLockWritesOnlyListedBandsAndRevertRestoresAuto() {
+        val plan = Planner.bands(bandDump, setOf(3, 8), setOf(78))
+        val obj = plan.writes.single().obj
+        assertEquals("LTE_BC3", obj.getString("INTF_Preferred_LTE_Band"))
+        assertEquals("""["n78"]""", obj.getJSONArray("INTF_Preferred_NR_Band").toString())
+        assertFalse(obj.getBoolean("INTF_Band_Auto"))
+        assertTrue(plan.problems.single().contains("B8"))
+
+        val locked = Dump(mapOf("cellwan_band" to listOf(obj)))
+        assertEquals(listOf("Manual band selection is on"), Planner.activeLocks(locked))
+        assertTrue(Planner.revert(locked).writes.single().obj.getBoolean("INTF_Band_Auto"))
+    }
+
+    @Test
+    fun mixedBandListKeepsTheOtherFamily() {
+        val d = dump("cellwan_band" to """{"INTF_Preferred_Bands":"B1,B3,n1,n78","INTF_Supported_Bands":"B1,B3,n1,n78"}""")
+        assertEquals("B3,n1,n78", Planner.bands(d, setOf(3), emptySet()).writes.single().obj.getString("INTF_Preferred_Bands"))
+        assertFalse(Planner.bands(d, setOf(40), emptySet()).possible)
+    }
+
+    @Test
+    fun unknownFirmwareWritesNothing() {
+        val d = dump("cellwan_status" to """{"INTF_RSRP":-90}""")
+        assertFalse(Planner.mode(d, Mode.SA).possible)
+        assertFalse(Planner.bands(d, setOf(3), setOf(78)).possible)
+        assertFalse(Planner.revert(d).possible)
+        assertFalse(Planner.apn(d, "x").possible)
+        assertFalse(Planner.pin(d, "1234").possible)
+        assertFalse(Planner.cellLockSupported(d))
+        assertNull(Planner.reconnect(d))
+    }
+
+    @Test
+    fun reconnectAndCellLock() {
+        val d = dump("cellwan" to """{"DataEnable":1}""", "cellwan_lock" to """{"Enable":false,"PCI":0,"EARFCN":0}""")
+        val (off, on) = Planner.reconnect(d)!!
+        assertEquals(0, off.obj.getInt("DataEnable"))
+        assertEquals(1, on.obj.getInt("DataEnable"))
+        val lock = Planner.cellLock(d, 101, 1850).writes.single().obj
+        assertTrue(lock.getBoolean("Enable"))
+        assertEquals(101, lock.getInt("PCI"))
+        assertNotNull(lock.get("EARFCN"))
+    }
+
+    @Test
+    fun diagnosis() {
+        val bad = dump("cellwan_status" to """{"USIM_Status":"SIM_PIN_REQUIRED","INTF_RSRP":-115,"INTF_Reject_Cause":11}""")
+        val steps = Diagnosis.run(bad, NetTest(dnsOk = false, pingOk = false))
+        assertEquals(7, steps.size)
+        assertEquals(Fix.ENTER_PIN, steps[0].fix)
+        assertEquals(State.PROBLEM, steps[2].state)
+        assertEquals(State.WARNING, steps[3].state)
+        assertEquals(Fix.RECONNECT, steps[5].fix)
+
+        val empty = Diagnosis.run(Dump(emptyMap()), NetTest(null, null))
+        assertTrue(empty.all { it.state == State.UNKNOWN })
+
+        val notInserted = Diagnosis.run(dump("cellwan_status" to """{"USIM_Status":"NOT_INSERTED"}"""), NetTest(true, true))
+        assertEquals(State.PROBLEM, notInserted[0].state)
+        val ready = Diagnosis.run(dump("cellwan_status" to """{"USIM_Status":"DEVST_PRESENT_AND_READY"}"""), NetTest(true, true))
+        assertEquals(State.OK, ready[0].state)
+    }
+
+    @Test
+    fun trafficWithZyxelStyleNameArray() {
+        val t = trafficCounters(
+            listOf(JSONObject("""{"ipIface":[{"X_ZYXEL_SrvName":"WWAN"}],"ipIfaceSt":[{"BytesReceived":10,"BytesSent":5}]}"""))
+        )
+        assertEquals("WWAN", t.single().name)
+        assertEquals(10L, t.single().received)
+    }
+}
