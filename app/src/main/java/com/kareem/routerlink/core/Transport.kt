@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Base64
+import java.util.zip.GZIPInputStream
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
@@ -163,7 +164,7 @@ class RouterTransport(
     }
 
     companion object {
-        private const val MAX_BODY = 4 * 1024 * 1024
+        private const val MAX_BODY = 16 * 1024 * 1024
 
         /**
          * Small web servers often close without the TLS goodbye. That counts as the end; a reply
@@ -241,7 +242,14 @@ class RouterTransport(
                 if (length != null && (length < 0 || length > MAX_BODY)) throw IOException("Reply too large")
                 copy(input, out, length)
             }
-            return HttpReply(status, headers, out.toByteArray().decodeToString())
+            var bytes = out.toByteArray()
+            // Small web servers may send script files pre-compressed even when not asked to.
+            if (header("Content-Encoding")?.contains("gzip", true) == true && bytes.isNotEmpty()) {
+                val plain = ByteArrayOutputStream()
+                copy(GZIPInputStream(bytes.inputStream()), plain, null)
+                bytes = plain.toByteArray()
+            }
+            return HttpReply(status, headers, bytes.decodeToString())
         }
     }
 }

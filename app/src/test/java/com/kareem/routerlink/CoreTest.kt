@@ -173,6 +173,31 @@ class CoreTest {
     }
 
     @Test
+    fun discoveryFollowsScriptsAndSkipsActions() {
+        val site = mapOf(
+            "/" to """<script src="js/app.1a2b3c.js"></script><script src=/js/vendor.js></script>""",
+            "/js/app.1a2b3c.js" to """x="js/"+e+"."+{"chunk-abc":"0123abcd"}[e]+".js";get("/cgi-bin/DAL?oid=cellwan_band");var a="nr_pci_lock",b="cellwan_reset";post("cgi-bin/ATCommand")""",
+            "/js/chunk-abc.0123abcd.js" to """DAL("PCI_Scan");q="/cgi-bin/DAL?oid=lte_neighbor"""" + "\n"
+        )
+        val found = Discovery.crawl { site[it] }
+        assertEquals(listOf("/", "/js/app.1a2b3c.js", "/js/chunk-abc.0123abcd.js"), found.files)
+        assertTrue(found.oids.containsAll(listOf("cellwan_band", "nr_pci_lock", "PCI_Scan", "lte_neighbor")))
+        assertTrue("ATCommand" in found.paths)
+        val probes = Discovery.probes(found.oids, listOf("cellwan_band"))
+        assertTrue("nr_pci_lock" in probes && "lte_neighbor" in probes)
+        assertFalse("cellwan_reset" in probes || "cellwan_band" in probes)
+    }
+
+    @Test
+    fun gzipReply() {
+        val zipped = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write("script text".toByteArray()) }
+        }.toByteArray()
+        val head = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${zipped.size}\r\n\r\n".toByteArray()
+        assertEquals("script text", RouterTransport.readReply((head + zipped).inputStream()).body)
+    }
+
+    @Test
     fun httpReplies() {
         fun read(raw: String) = RouterTransport.readReply(raw.replace("\n", "\r\n").byteInputStream())
         val sized = read("HTTP/1.1 200 OK\nContent-Length: 5\nSet-Cookie: a=1\nSet-Cookie: b=2\n\nhelloEXTRA")

@@ -4,13 +4,16 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -389,20 +392,13 @@ class MainActivity : Activity() {
             })
 
             heading("Cell lock")
-            if (Planner.cellLockSupported(dump)) {
-                val pci = input("PCI", InputType.TYPE_CLASS_NUMBER)
-                val frequency = input("Frequency (EARFCN)", InputType.TYPE_CLASS_NUMBER)
-                body.addView(pci)
-                body.addView(frequency)
-                body.addView(button("Lock to this cell") {
-                    val p = pci.text.toString().toIntOrNull()
-                    val f = frequency.text.toString().toIntOrNull()
-                    if (p == null || f == null) message("Enter PCI and frequency.")
-                    else change("Cell lock") { Planner.cellLock(it, p, f) }
-                })
-            } else {
-                body.addView(text("Not detected on this firmware.", 14f))
-            }
+            body.addView(
+                text(
+                    "Not available yet. It will be added once a Debug report shows how this firmware controls it, " +
+                        "with automatic unlock if the router fails to register.",
+                    14f
+                )
+            )
         }
     }
 
@@ -583,8 +579,10 @@ class MainActivity : Activity() {
                 // Also read whatever the router's own web page asked for.
                 WebCalls.readable(calls).forEach { runCatching { client.get(it) } }
                 log.add("Web page requests:\n" + calls.sorted().joinToString("\n"))
+                discover()
             }) { if (tab == Tab.DEBUG) show(Tab.DEBUG) }
         })
+        body.addView(button("Save to Downloads (full report)") { saveReport() })
         body.addView(button("Share") {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, log.text().takeLast(200_000))
             startActivity(Intent.createChooser(send, "Send Debug report"))
@@ -602,6 +600,39 @@ class MainActivity : Activity() {
         })
         body.addView(output)
         refresh()
+    }
+
+    /** Read-only search for cell lock, cell scan and AT access. */
+    private fun discover() {
+        val found = Discovery.crawl { path -> runCatching { client.fetch(path) }.getOrNull() }
+        val probes = Discovery.probes(found.oids, Fields.ALL_OIDS)
+        for (oid in probes) runCatching { client.get("/cgi-bin/DAL?oid=$oid") }
+        // Added last so that shortening a long report never cuts it.
+        log.add(
+            "Discovery: ${found.files.size} web files read\n" +
+                "Names found: ${found.oids.joinToString()}\n" +
+                "cgi-bin endpoints: ${found.paths.joinToString()}\n" +
+                "Read for cell lock: ${probes.joinToString()}"
+        )
+    }
+
+    private fun saveReport() {
+        if (Build.VERSION.SDK_INT < 29) {
+            message("Saving needs Android 10 or later. Use Share.")
+            return
+        }
+        val name = "routerlink-report-${System.currentTimeMillis() / 1000}.txt"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+        }
+        try {
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+            contentResolver.openOutputStream(uri)!!.use { it.write(log.text().toByteArray()) }
+            message("Saved to Downloads/$name")
+        } catch (e: Exception) {
+            message("Could not save the report: ${e.message}")
+        }
     }
 
     // ---- views

@@ -15,6 +15,9 @@ Android app to monitor and control a Zyxel NR5103EV2 (firmware V1.00(ACIR.0)C0) 
 ## Router log
 The **Log** tab opens the router's own web page inside the app. After you open the Log page there, the app tries to show the same log natively. Only request paths are recorded, never passwords or request bodies.
 
+## Cell lock
+Not available yet. **Collect report** reads the router web page's script files and the cell-related objects (reads only) to find how this firmware controls it.
+
 ## Sending a Debug report
 1. Tap the **RouterLink** title 5 times.
 2. Tap **Collect report**, then **Share**.

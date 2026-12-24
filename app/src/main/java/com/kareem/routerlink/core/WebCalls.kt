@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** API requests seen while the router's own web page runs inside the app. */
 object WebCalls {
     private val VOLATILE = listOf("sessionkey", "_")
-    private val UNSAFE = Regex("(?i)login|logout|reboot|reset|restore|clear|delete|remove|upgrade|backup|factory")
+    val UNSAFE = Regex("(?i)login|logout|reboot|reset|restore|clear|delete|remove|upgrade|backup|factory")
 
     /** "GET /cgi-bin/..." without session key or cache buster, or null if not a router API call. */
     fun describe(method: String, path: String?, query: String?): String? {

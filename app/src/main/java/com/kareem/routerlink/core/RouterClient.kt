@@ -136,6 +136,14 @@ class RouterClient(
         return send("GET", path, null)
     }
 
+    /** A static file of the web page. Only its size is logged. */
+    @Synchronized
+    fun fetch(path: String): String? {
+        val reply = transport.request("GET", path)
+        log.add("GET $path -> HTTP ${reply.status}, ${reply.body.length} characters")
+        return reply.body.takeIf { reply.status in 200..299 }
+    }
+
     /** Returns the "Object" array of a DAL read. */
     fun dalGet(oid: String): List<JSONObject> {
         val reply = get("/cgi-bin/DAL?oid=$oid")

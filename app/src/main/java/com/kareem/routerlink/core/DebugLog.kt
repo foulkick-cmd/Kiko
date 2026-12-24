@@ -24,7 +24,7 @@ class DebugLog {
     fun clear() = entries.clear()
 
     companion object {
-        private const val MAX_ENTRIES = 200
+        private const val MAX_ENTRIES = 500
         private const val MAX_BODY = 12000
 
         private val SECRET = Regex(
