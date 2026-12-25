@@ -150,7 +150,11 @@ class CoreTest {
     @Test
     fun apnAgainstSimOperator() {
         fun step(apn: String, online: Boolean?) = Diagnosis.run(
-            dump("cellwan_status" to """{"USIM_IMSI":"420030000000000"}""", "cellwan_wan" to """{"APN":"$apn"}"""),
+            dump(
+                "cellwan_status" to """{"USIM_IMSI":"420030000000000"}""",
+                "cellwan_mapn" to """{"AP_APN":"$apn"}""",
+                "cellular" to """{"APN":"internet"}"""
+            ),
             NetTest(online, online)
         )[4]
         assertEquals(State.WARNING, step("internet", false).state)
@@ -164,7 +168,13 @@ class CoreTest {
 
     @Test
     fun bandsOnceAndCellularAddress() {
-        assertEquals("B3 + B1 + n77", CellStatus.bandList("B3,B1,n77,n77", "n77"))
+        assertEquals("B3 + B1 + n77 x2", CellStatus.bandList("B3,B1,n77,n77", "n77"))
+        assertEquals("B3 + n78", CellStatus.bandList("B3", "n78"))
+        assertEquals(
+            listOf("B3: 1850, 20M", "B1: 300, 20M", "n77: 647424, 100M", "n77: 660768, 100M"),
+            CellStatus.carriers("B3,B1,n77,n77", "1850,300,647424,660768", "20M,20M,100M,100M")
+        )
+        assertTrue(CellStatus.carriers("B3,B1", "1850", null).isEmpty())
         assertNull(CellStatus.bandList(null, null))
         fun wan(oid: String, json: String) = CellStatus.from(dump(oid to json)).wanIp
         assertEquals("10.20.30.40", wan("cellwan_status", """{"INTF_IP":"10.20.30.40","INTF_DNS_IP":"8.8.8.8"}"""))
@@ -195,6 +205,20 @@ class CoreTest {
         }.toByteArray()
         val head = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${zipped.size}\r\n\r\n".toByteArray()
         assertEquals("script text", RouterTransport.readReply((head + zipped).inputStream()).body)
+    }
+
+    @Test
+    fun apnIsReadAndWrittenInTheActiveProfile() {
+        val d = dump(
+            "cellular" to """{"APN":"internet"}""",
+            "cellwan_mapn" to """{"AP_APN":"web2","AP_ManualAPN":true,"AP_Other":"keep"}"""
+        )
+        assertEquals("web2", Planner.activeApn(d))
+        val write = Planner.apn(d, "web1").writes.single()
+        assertEquals("cellwan_mapn", write.oid)
+        assertEquals("web1", write.obj.getString("AP_APN"))
+        assertEquals("keep", write.obj.getString("AP_Other"))
+        assertNull(Planner.activeApn(dump("cellular" to """{"APN":"internet"}""")))
     }
 
     @Test

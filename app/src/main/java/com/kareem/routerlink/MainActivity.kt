@@ -276,7 +276,10 @@ class MainActivity : Activity() {
         row("Band", CellStatus.bandList(s.band, s.nrBand))
         row("Cell ID", s.cellId)
         row("PCI", listOfNotNull(s.pci, s.nrPci?.let { "NR $it" }).joinToString(" / ").ifEmpty { null })
-        row("Frequency (RFCN)", s.rfcn)
+        val carriers = CellStatus.carriers(s.band, s.rfcn, s.dlBandwidth)
+        if (carriers.isEmpty()) row("Frequency (RFCN)", s.rfcn)
+        else carriers.forEachIndexed { i, carrier -> row(if (i == 0) "Carriers" else "", carrier) }
+        s.ulBandwidth?.let { row("Uplink bandwidth", it) }
         if (s.noService) body.addView(text("The router is not connected to a mobile cell. See Troubleshoot.", 15f, bold = true))
         signal(if (s.networkType == "5G SA") "Signal" else "LTE signal", s.lte)
         if (s.nr.rsrp != null) signal("5G NR signal", s.nr)
@@ -394,8 +397,7 @@ class MainActivity : Activity() {
             heading("Cell lock")
             body.addView(
                 text(
-                    "Not available yet. It will be added once a Debug report shows how this firmware controls it, " +
-                        "with automatic unlock if the router fails to register.",
+                    "Not available: the router's web interface offers no cell lock to this admin account.",
                     14f
                 )
             )
@@ -486,12 +488,12 @@ class MainActivity : Activity() {
             body.addView(text("The operator decides whether you get a different address.", 14f))
 
             heading("SIM settings")
-            row("APN", dump.find(*Fields.APN.toTypedArray(), oids = Fields.APN_OIDS))
+            row("APN", Planner.activeApn(dump))
             val apn = input("New APN", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
             body.addView(apn)
             body.addView(button("Save APN") {
                 val value = apn.text.toString().trim()
-                if (value.isNotEmpty()) change("APN $value") { Planner.apn(it, value) }
+                if (value.isNotEmpty()) change("Set APN to $value (cellwan_mapn)") { Planner.apn(it, value) }
             })
             val pin = input("SIM PIN", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
             body.addView(pin)

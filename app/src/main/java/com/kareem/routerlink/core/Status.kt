@@ -59,7 +59,9 @@ class CellStatus(
     val nr: Signal,
     val wanIp: String?,
     /** The router reports that it has no cell; its zero and default readings are blanked. */
-    val noService: Boolean = false
+    val noService: Boolean = false,
+    val dlBandwidth: String? = null,
+    val ulBandwidth: String? = null
 ) {
     companion object {
         val OIDS = listOf("cellwan_status", "cardpage_status", "status")
@@ -97,7 +99,9 @@ class CellStatus(
                 nr = nr,
                 wanIp = ipv4(f("INTF_IP_Address", "INTF_IPv4_Address", "WanIPAddress", "IPv4Address", "IPAddress"))
                     ?: cellularAddress(dump),
-                noService = noService
+                noService = noService,
+                dlBandwidth = live(f("INTF_Downlink_Bandwidth", "INTF_DL_Bandwidth")),
+                ulBandwidth = live(f("INTF_Uplink_Bandwidth", "INTF_UL_Bandwidth"))
             )
         }
 
@@ -131,12 +135,31 @@ class CellStatus(
             return null
         }
 
-        /** Each band once; the router repeats carriers and the NR band appears in both fields. */
-        fun bandList(band: String?, nrBand: String?): String? = listOfNotNull(band, nrBand)
-            .flatMap { it.split(Regex("[,+;]+")) }
-            .map { it.trim() }.filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-            .joinToString(" + ").ifEmpty { null }
+        private fun split(text: String?) =
+            text.orEmpty().split(Regex("[,+;]+")).map { it.trim() }.filter { it.isNotEmpty() }
+
+        /**
+         * A band listed twice is two carriers, so it is counted. The NR band field names one of
+         * those already listed and is added only when the list does not have it.
+         */
+        fun bandList(band: String?, nrBand: String?): String? {
+            val listed = split(band)
+            val extra = split(nrBand).filter { n -> listed.none { it.equals(n, true) } }
+            return (listed + extra).groupBy { it.lowercase() }.values
+                .joinToString(" + ") { if (it.size > 1) "${it[0]} x${it.size}" else it[0] }
+                .ifEmpty { null }
+        }
+
+        /** "n77: 647424, 100M" per carrier; empty unless bands and frequencies pair up. */
+        fun carriers(band: String?, rfcn: String?, bandwidth: String?): List<String> {
+            val bands = split(band)
+            val frequencies = split(rfcn)
+            val widths = split(bandwidth)
+            if (bands.isEmpty() || bands.size != frequencies.size) return emptyList()
+            return bands.indices.map { i ->
+                "${bands[i]}: ${frequencies[i]}" + if (widths.size == bands.size) ", ${widths[i]}" else ""
+            }
+        }
 
         /** "Current_<name>_<code>" with empty parts when there is no network. */
         fun operator(text: String?): String? {

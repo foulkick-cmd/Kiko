@@ -36,7 +36,7 @@ object Diagnosis {
             registration(registration, status, dump.find("INTF_Reject_Cause", "RejectCause", "Reject_Cause")),
             signal(status),
             apn(
-                dump.find(*Fields.APN.toTypedArray(), oids = Fields.APN_OIDS + CellStatus.OIDS),
+                Planner.activeApn(dump),
                 status,
                 simOperator(dump.find("USIM_IMSI", "INTF_IMSI", "IMSI"), status.operator),
                 net

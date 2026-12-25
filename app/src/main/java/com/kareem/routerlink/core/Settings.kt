@@ -5,8 +5,9 @@ import org.json.JSONObject
 
 /*
  * Every write is read-modify-write and uses only field names and values that the router
- * itself returned. The candidate field names below are UNVERIFIED for V1.00(ACIR.0)C0;
- * when none is present the change is refused and nothing is sent.
+ * itself returned. Apart from the APN (cellwan_mapn, seen in a Debug report), the field
+ * names below are UNVERIFIED for V1.00(ACIR.0)C0; when none is present the change is
+ * refused and nothing is sent. Writing has not been tested for any of them.
  */
 
 val SAUDI_LTE = listOf(1, 3, 8, 20, 38, 40, 41)
@@ -22,7 +23,8 @@ class Plan(val writes: List<Write>, val problems: List<String>) {
 
 object Fields {
     val BAND_OIDS = listOf("cellwan_band", "cellwan_mode", "cellwan")
-    val APN_OIDS = listOf("cellwan_wan", "cellwan_apn", "cellwan")
+    /** The active APN. The older "cellular" object keeps a stale value and must not be used. */
+    val APN_OIDS = listOf("cellwan_mapn")
     val SIM_OIDS = listOf("cellwan_sim", "cellwan_pin", "cellwan")
     val LOCK_OIDS = listOf("cellwan_lock", "cellwan_cell_lock", "cellwan_psrc")
     val RECONNECT_OIDS = listOf("cellwan", "cellwan_wan")
@@ -38,8 +40,8 @@ object Fields {
     val NR_SUPPORTED = listOf("INTF_Supported_NR_Bands", "Supported_NR_Bands", "NR_Supported_Band", "INTF_Supported_Bands")
     val MIXED_SELECTED = listOf("INTF_Preferred_Bands", "Preferred_Bands", "INTF_Selected_Bands")
     val MIXED_SUPPORTED = listOf("INTF_Supported_Bands", "Supported_Bands")
-    val APN = listOf("APN", "X_ZYXEL_APN", "INTF_APN", "AccessPointName", "Access_Point_Name")
-    val APN_MANUAL = listOf("APN_Manual", "INTF_APN_Manual", "ManualAPN")
+    const val APN = "AP_APN"
+    const val APN_MANUAL = "AP_ManualAPN"
     val PIN = listOf("PIN", "SIM_PIN", "USIM_PIN", "PINCode")
     val LOCK_ENABLE = listOf("Enable", "INTF_Enable", "CellLock_Enable", "PCILock_Enable")
     val LOCK_PCI = listOf("PCI", "PhyCellID", "INTF_PhyCell_ID")
@@ -245,13 +247,20 @@ object Planner {
         return editor.plan()
     }
 
+    /** The APN of the first profile, which is the one in use. Blank when set to automatic. */
+    fun activeApn(dump: Dump): String? = dump.objects["cellwan_mapn"]?.firstOrNull()
+        ?.optString(Fields.APN)?.takeIf { it.isNotBlank() }
+
     fun apn(dump: Dump, apn: String): Plan {
         val editor = Editor(dump)
-        val target = dump.locate(Fields.APN_OIDS, Fields.APN)
-        if (target == null) editor.problems.add("APN setting not found on this firmware.")
+        val profile = dump.objects["cellwan_mapn"]?.firstOrNull()
+        if (profile == null || !profile.has(Fields.APN)) editor.problems.add("APN setting not found on this firmware.")
         else {
-            editor.set(target, apn)
-            dump.locate(listOf(target.oid), Fields.APN_MANUAL)?.let { editor.set(it, asRouterBool(it.value, true)) }
+            editor.set(Target("cellwan_mapn", 0, Fields.APN, profile.get(Fields.APN)), apn)
+            if (profile.has(Fields.APN_MANUAL)) {
+                val manual = profile.get(Fields.APN_MANUAL)
+                editor.set(Target("cellwan_mapn", 0, Fields.APN_MANUAL, manual), asRouterBool(manual, true))
+            }
         }
         return editor.plan()
     }
