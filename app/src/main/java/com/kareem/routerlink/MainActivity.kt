@@ -18,6 +18,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -57,6 +58,10 @@ class MainActivity : Activity() {
     private var busy = false
     private var started = false
     private val poll = Runnable { refreshMonitor() }
+
+    /** Last complete read; live updates refresh only cellwan_status on top of it. */
+    private var lastFull: Dump? = null
+    private var polls = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -188,6 +193,7 @@ class MainActivity : Activity() {
         tab = target
         screen++
         ui.removeCallbacks(poll)
+        keepScreenOn(false)
         message("")
         body.removeAllViews()
         scroll.scrollTo(0, 0)
@@ -212,6 +218,7 @@ class MainActivity : Activity() {
     private fun showLogin() {
         screen++
         ui.removeCallbacks(poll)
+        keepScreenOn(false)
         tabs.visibility = View.GONE
         body.removeAllViews()
         val version = packageManager.getPackageInfo(packageName, 0).versionName
@@ -256,21 +263,51 @@ class MainActivity : Activity() {
     private fun refreshMonitor() {
         if (!started || tab != Tab.MONITOR || !client.loggedIn) return
         val current = screen
+        val live = store.liveMonitor
+        // Everything else (addresses, data usage) changes slowly: read it every 30 s.
+        val full = !live || lastFull == null || polls % LIVE_FULL_EVERY == 0
+        polls++
         fun again() {
             ui.removeCallbacks(poll)
-            ui.postDelayed(poll, 5000)
+            ui.postDelayed(poll, if (store.liveMonitor) LIVE_MS else SLOW_MS)
         }
-        task("", { read(CellStatus.OIDS + "Traffic_Status", skipKnownMissing = true) }, { if (client.loggedIn) again() }) { dump ->
+        val oids = if (full) CellStatus.OIDS + "Traffic_Status" else listOf("cellwan_status")
+        task("", { read(oids, skipKnownMissing = true) }, { if (client.loggedIn) again() }) { dump ->
             if (current != screen) return@task
-            renderMonitor(dump)
+            val merged = if (full) dump.also { lastFull = it } else Dump(lastFull!!.objects + dump.objects)
+            renderMonitor(merged)
             again()
         }
+    }
+
+    private fun keepScreenOn(on: Boolean) {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun renderMonitor(dump: Dump) {
         message("")
         body.removeAllViews()
         val s = CellStatus.from(dump)
+        val live = store.liveMonitor
+        keepScreenOn(live)
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        body.addView(button(if (live) "Live: on (every 2 s, screen stays on). Tap to stop" else "Live: off. Tap to start") {
+            store.liveMonitor = !live
+            polls = 0
+            show(Tab.MONITOR)
+        })
+        body.addView(text("Updated $time", 13f))
+
+        if (s.noService) body.addView(text("The router is not connected to a mobile cell. See Troubleshoot.", 15f, bold = true))
+        val sa = s.networkType == "5G SA"
+        val tiles = LinearLayout(this)
+        tiles.addView(tile(if (sa) "5G SINR" else "LTE SINR", s.lte.sinr, s.lte.rsrp), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (!sa && s.nr.rsrp != null) {
+            tiles.addView(tile("5G NR SINR", s.nr.sinr, s.nr.rsrp), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        body.addView(tiles)
+
         row("Network type", s.networkType)
         row("Operator", s.operator)
         row("Band", CellStatus.bandList(s.band, s.nrBand))
@@ -280,20 +317,45 @@ class MainActivity : Activity() {
         if (carriers.isEmpty()) row("Frequency (RFCN)", s.rfcn)
         else carriers.forEachIndexed { i, carrier -> row(if (i == 0) "Carriers" else "", carrier) }
         s.ulBandwidth?.let { row("Uplink bandwidth", it) }
-        if (s.noService) body.addView(text("The router is not connected to a mobile cell. See Troubleshoot.", 15f, bold = true))
-        signal(if (s.networkType == "5G SA") "Signal" else "LTE signal", s.lte)
+        signal(if (sa) "Signal" else "LTE signal", s.lte)
         if (s.nr.rsrp != null) signal("5G NR signal", s.nr)
         heading("Addresses")
         row("WAN IP", s.wanIp)
         row("Router LAN IP", HOST)
         row("This phone", phone.address())
-        heading("Data usage (router counters)")
+        heading("Data usage (router counters, every 30 s)")
         val traffic = dump.objects["Traffic_Status"]?.let { usageRows(trafficCounters(it)) }.orEmpty()
         if (traffic.isEmpty()) row("Usage", null)
         traffic.forEach { row(it.name, "↓ ${size(it.received)}  ↑ ${size(it.sent)}") }
         if (dump.objects["cellwan_status"] == null) {
             body.addView(text("The router did not answer cellwan_status. Tap the title 5 times and send a Debug report.", 14f))
         }
+    }
+
+    /** Large SINR readout with RSRP under it, coloured by rating. */
+    private fun tile(label: String, sinr: Double?, rsrp: Double?): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        box.addView(text(label, 15f, bold = true).apply { gravity = Gravity.CENTER })
+        box.addView(text(sinr?.let { "%.1f".format(it) } ?: "—", 48f, bold = true).apply {
+            gravity = Gravity.CENTER
+            sinr?.let { setTextColor(colour(Rating.sinr(it))) }
+        })
+        box.addView(text("dB" + (sinr?.let { " · " + Rating.sinr(it).label } ?: ""), 14f).apply { gravity = Gravity.CENTER })
+        box.addView(text("RSRP " + (rsrp?.let { "%.0f dBm".format(it) } ?: "—"), 20f, bold = true).apply {
+            gravity = Gravity.CENTER
+            rsrp?.let { setTextColor(colour(Rating.rsrp(it))) }
+        })
+        return box
+    }
+
+    private fun colour(q: Quality) = when (q) {
+        Quality.EXCELLENT, Quality.GOOD -> GREEN
+        Quality.FAIR -> AMBER
+        Quality.POOR -> RED
     }
 
     private fun signal(title: String, s: Signal) {
@@ -305,15 +367,7 @@ class MainActivity : Activity() {
 
     private fun metric(name: String, value: Double?, unit: String, quality: Quality?) {
         val view = row(name, value?.let { "$it $unit (${quality?.label})" })
-        quality?.let {
-            view.setTextColor(
-                when (it) {
-                    Quality.EXCELLENT, Quality.GOOD -> GREEN
-                    Quality.FAIR -> AMBER
-                    Quality.POOR -> RED
-                }
-            )
-        }
+        quality?.let { view.setTextColor(colour(it)) }
     }
 
     private fun size(bytes: Long) = when {
@@ -693,6 +747,9 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val LIVE_MS = 2000L
+        const val SLOW_MS = 5000L
+        const val LIVE_FULL_EVERY = 15
         val GREEN = Color.rgb(46, 160, 67)
         val AMBER = Color.rgb(230, 145, 0)
         val RED = Color.rgb(219, 68, 55)

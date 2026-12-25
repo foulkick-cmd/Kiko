@@ -72,6 +72,13 @@ class Store(context: Context) : CertStore {
             prefs.edit().putString("rsaKey", value).apply()
         }
 
+    /** Fast refresh of the Monitor tab while it is on screen. */
+    var liveMonitor: Boolean
+        get() = prefs.getBoolean("liveMonitor", true)
+        set(value) {
+            prefs.edit().putBoolean("liveMonitor", value).apply()
+        }
+
     /** Chosen by the user when HTTPS does not work. */
     var useHttp: Boolean
         get() = prefs.getBoolean("useHttp", false)
