@@ -6,7 +6,7 @@
 (function () {
   'use strict';
   if (window.__AX_LOADED__) return;
-  var AX_VERSION = '1.17.2';
+  var AX_VERSION = '1.17.3';
   window.__AX_LOADED__ = true;
 
   // ---------------------------------------------------------------- config
@@ -1529,7 +1529,7 @@
     if (window.AXApp) {
       // Android app: the search screen is the home screen
       document.getElementById('ax-title').innerHTML = 'Aqar Finder <small style="font-weight:400;opacity:.75;font-size:11px">v' + AX_VERSION + '</small>';
-      panel.classList.add('open');
+      if (location.pathname.indexOf('/buy/opportunity/') < 0) panel.classList.add('open');
     }
     var h = new URLSearchParams(location.hash.replace(/^#/, ''));
     if (h.get('ax') === 'watch' && h.get('id')) { panel.classList.add('open'); showFresh(h.get('id')); }
